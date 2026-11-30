@@ -15,6 +15,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "generate-icons": "node scripts/generate-pwa-icons.mjs",
+    "build:offline-packs": "node scripts/build-offline-packs.mjs",
     "smoke": "node smoke.mjs"
   },
   "dependencies": {

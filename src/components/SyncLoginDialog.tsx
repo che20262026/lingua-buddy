@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useSyncData } from '../hooks/useSyncData'
 import { Icon } from './ui'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 /**
  * [云同步] 登录 / 注册弹窗 —— 首页横幅与设置页共用同一套表单。
@@ -21,6 +22,7 @@ export function SyncLoginDialog({ open, onClose }: SyncLoginDialogProps) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
+  useOverlayRegistration('sync-login', open, onClose)
 
   /* 每次打开都从干净状态开始，避免上一次的半截密码留在输入框里 */
   useEffect(() => {

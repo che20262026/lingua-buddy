@@ -236,6 +236,9 @@ export interface WordSessionDraft {
   index: number
   step: SessionStep
   records: StepRecord[]
+  /** [复习接词场] 模式与回程；缺省 = learn，旧存档/旧断言零迁移 */
+  mode?: 'learn' | 'review'
+  returnTo?: 'review'
 }
 
 export const DEFAULT_SESSION_DRAFT: WordSessionDraft | null = null

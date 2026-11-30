@@ -34,11 +34,6 @@ export function Query() {
       <div className="mx-auto max-w-[640px]">
         {/* 顶部：返回 + 标题 + 语言徽标 */}
         <div className="mb-4 flex items-center gap-3">
-          <button type="button" data-testid="query-back" onClick={() => navigate('home')}
-            aria-label="返回首页"
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl bg-white text-brand-600 shadow-sm transition hover:bg-brand-50">
-            <Icon name="left" size={18} />
-          </button>
           <div className="min-w-0 flex-1">
             <h1 className="text-lg font-black text-ink">查询工具</h1>
             <p className="text-[11px] text-muted">听懂 · 看懂 · 查懂，一站式语言助手</p>

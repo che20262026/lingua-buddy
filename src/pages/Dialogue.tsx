@@ -756,10 +756,6 @@ export function Dialogue() {
       {/* 场景状态条 */}
       <Card className="!p-4">
         <div className="flex items-center gap-3">
-          <button type="button" onClick={() => navigate('scenario', { analysisId: analysis?.id, scenarioId: scenario.id })}
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-50 text-brand-600" aria-label="返回场景详情">
-            <Icon name="left" size={17} />
-          </button>
           <div className="min-w-0 flex-1">
             <p className="truncate font-display text-sm font-bold text-ink">{scenario.emblem} {scenario.title}</p>
             <p className="truncate text-[11px] text-muted">你扮演 {me.name} · AI 出演 {aiPool.map((c) => c.name).join(' / ')}</p>

@@ -10,6 +10,7 @@
 
 import { useState } from 'react'
 import { useApp } from '../store/useAppStore'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 import {
   LEVEL_INFO, LEVELS, NO_LEVEL_HARM, SELF_ASSESSMENT_QUESTIONS,
   levelRank, type LevelModule,
@@ -31,6 +32,7 @@ export function LevelPanel({ module }: { module: LevelModule }) {
   const level = activeLevel(pref, module)
   const manual = isModuleManual(pref, module)
   const [open, setOpen] = useState(false)
+  useOverlayRegistration('level-panel', open, () => setOpen(false))
   const [scope, setScope] = useState<LevelScope>('module')
   const [answers, setAnswers] = useState<[number, number, number]>([0, 0, 0])
   const [suggested, setSuggested] = useState<string | null>(null)

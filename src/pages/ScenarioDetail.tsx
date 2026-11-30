@@ -109,9 +109,6 @@ export function ScenarioDetail() {
   return (
     <div className="animate-in space-y-5">
       <div className="flex items-center gap-2">
-        <button type="button" onClick={() => navigate('analysis', { analysisId: analysis.id })} className="btn-ghost !px-3 !py-2 !text-xs">
-          <Icon name="left" size={15} />所有场景
-        </button>
         <Chip tone="mint">难度 {data.settings.difficulty}</Chip>
       </div>
 

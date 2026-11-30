@@ -1,0 +1,122 @@
+/**
+ * [阶段 2 · 离线词库包] 共享类型契约
+ * 由 offlinePackDb 与 offlinePackService 共用，避免循环依赖。
+ */
+
+/** manifest.json 中单个包的声明 */
+export interface PackManifestItem {
+  id: string
+  lang: 'en' | 'ru'
+  level: string
+  count: number
+  file: string
+  bytes: number
+  rawBytes: number
+  sha256: string
+}
+
+/** manifest.json 根结构 */
+export interface PackManifest {
+  manifestVersion: number
+  generatedAt: string
+  maxWordsPerPack: number
+  encoding: string
+  queryIndex: string
+  packages: PackManifestItem[]
+}
+
+/** 包的下载状态机 */
+export type PackStatus = 'idle' | 'checking' | 'downloading' | 'decompressing' | 'verifying' | 'writing' | 'ready' | 'paused' | 'error' | 'checksum-retry'
+
+/** 落库的包元数据（offline_packs 表） */
+export interface OfflinePackMeta {
+  id: string
+  lang: 'en' | 'ru'
+  level: string
+  count: number
+  file: string
+  bytes: number
+  rawBytes: number
+  sha256: string
+  status: PackStatus
+  /** 已完成片数（断点续传） */
+  chunksDone: number
+  chunksTotal: number
+  downloadedAt: number
+  /** 数据版本，来自 manifest.generatedAt */
+  dataVersion: string
+  error?: string
+}
+
+/** 落库词条（lexicon_entries 表） */
+export interface LexiconEntry {
+  id: string
+  lemma: string
+  lemmaNormalized: string
+  lang: string
+  pos: string
+  ipaOrStress: string
+  senses: Array<{ def: string; defEn?: string; examples: string[] }>
+  level: string
+  freq: number
+  tags: string[]
+  synonyms?: string[]
+  tip?: string
+  media?: { id: string; hasIllustration: boolean }
+  source: string
+  license: string
+  /** 反查所属包（删除包时连带清空） */
+  packId: string
+}
+
+/** 断点续传记录（offline_pack_chunks 表） */
+export interface PackChunkRecord {
+  key: string
+  packId: string
+  index: number
+  start: number
+  end: number
+  bytes: number
+  /** 已通过校验的片标记 */
+  verified: boolean
+  at: number
+  /** 片字节（base64）；断点续传时无需重新下载已校验片 */
+  data?: string
+}
+
+/** 下载进度回调 */
+export interface PackProgress {
+  packId: string
+  status: PackStatus
+  chunksDone: number
+  chunksTotal: number
+  bytesDownloaded: number
+  bytesTotal: number
+  message?: string
+}
+
+/** analyze 结果类型（风格对齐其他 service） */
+export interface DownloadPackResult {
+  ok: boolean
+  packId: string
+  code?: 'OK' | 'ABORTED' | 'PAUSED' | 'CHECKSUM_FAILED' | 'NO_SPACE' | 'NETWORK' | 'QUOTA_EXCEEDED' | 'UNSUPPORTED'
+  entriesWritten: number
+  message?: string
+}
+
+export interface OfflinePackService {
+  /** 拉取 manifest，返回可用包列表（远程失败回退本地缓存/空数组） */
+  listAvailable(): Promise<PackManifestItem[]>
+  /** 下载并写入一个包 */
+  download(packId: string, opts?: {
+    signal?: AbortSignal
+    onProgress?: (p: PackProgress) => void
+    chunkSize?: number
+  }): Promise<DownloadPackResult>
+  /** 暂停（把当前包标 paused，取消在途 fetch） */
+  pause(packId: string): void
+  /** 删除包及其全部词条、分片记录 */
+  remove(packId: string): Promise<void>
+  /** 已下载列表 */
+  listDownloaded(): Promise<OfflinePackMeta[]>
+}

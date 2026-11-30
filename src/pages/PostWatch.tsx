@@ -278,10 +278,6 @@ export function PostWatch() {
       {/* 页头：与对话页 / 研讨页明确区分，组件仍保持一致 */}
       <Card className="!p-4">
         <div className="flex items-start gap-3">
-          <button type="button" onClick={() => navigate('watch', { videoId: video.id })}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600" aria-label="回到观看页">
-            <Icon name="left" size={17} />
-          </button>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <Chip tone="coral" className="!px-2 !py-0.5 !text-[10px] tracking-widest">POST-WATCH · 观后讨论</Chip>

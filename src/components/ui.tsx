@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { cn } from '../lib/utils'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 /* ---------------- 原创线性图标（无第三方图标库） ---------------- */
 
@@ -197,6 +198,7 @@ export function Modal({ open, title, desc, confirmText = '确认', cancelText = 
   open: boolean; title: string; desc?: string; confirmText?: string; cancelText?: string; danger?: boolean;
   onConfirm: () => void; onClose: () => void
 }) {
+  useOverlayRegistration('ui-modal', open, onClose)
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-5 backdrop-blur-sm" onClick={onClose}>

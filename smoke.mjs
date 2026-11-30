@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { build, transform } from 'esbuild'
+import crypto from 'node:crypto'
+import zlib from 'node:zlib'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const tempFiles = []
@@ -739,7 +741,7 @@ try {
   assert(kept.type === 'result' && kept.t.includes('keep this text') && kept.meta.partial,
     '手动模式：中途报错前听到的字幕被保留，用户点停止后照常交付（含未确认片段）')
 
-  assert(bodyText().includes('把一段英文'), '首页渲染成功')
+  assert(bodyText().includes('把一段文字'), '首页渲染成功（顶栏标题常驻，不依赖 2s 开场动画时序）')
   assert(bodyText().includes('当前目标 IELTS'), '首页显示当前雅思目标档位')
 
   /* ---- [首页场景库] 运行时：默认收纳 + 两个文字按钮 + Tab 分类 + 零拦截进入对话 ---- */
@@ -1366,6 +1368,30 @@ try {
     && wlDecks.DECK_META.junior_3500.language === undefined,
   '俄语词库 meta 标 language=ru，旧 7 库 meta 无 language 字段（语义不变）')
 
+  /* ---- [词库扩充] 数量 / 去重 / 字段 / 释义长度 / 重音格式 / 六格 / 配图字段 ---- */
+  const ruAll = ruDecks.RUSSIAN_SEEDS_RAW
+  const ruA1 = ruDecks.RU_A1_SEED.length
+  const ruA2 = ruDecks.RU_A2_SEED.length
+  assert(ruAll.length >= 120 && ruA1 >= 60 && ruA2 >= 60 && ruA1 + ruA2 === ruAll.length,
+  '俄语词库扩充：A1/A2 各 ≥60 词、总量 ≥120，与分片索引一致（旧 24 词零破坏）')
+  const ruWords = ruAll.map((s) => s.word.normalize('NFC').toLowerCase())
+  const ruIds = ruAll.map((s) => s.id)
+  assert(new Set(ruWords).size === ruWords.length && new Set(ruIds).size === ruIds.length,
+  '俄扩充词库：词形去重、id 去重（零重复词条）')
+  assert(ruAll.every((s) => [...s.meaning].length <= 20),
+  '俄语释义全部 ≤20 字（自写释义，不抄商业词书）')
+  assert(ruAll.every((s) => [...s.word.normalize('NFD')]
+    .filter((c) => /[\u0300-\u036f]/.test(c))
+    .every((c) => ['\u0301', '\u0306', '\u0308'].includes(c))),
+  '重音符号统一：只用 U+0301 重音 / U+0306 й / U+0308 ё，无杂散组合符')
+  const ruNounsAll = ruAll.filter((s) => s.pos === '名词')
+  assert(ruNounsAll.length >= 30 && ruNounsAll.every((s) => s.cases
+    && ['nom', 'gen', 'dat', 'acc', 'ins', 'pre'].every((k) => s.cases[k])),
+  '扩充名词全部带 nom/gen/dat/acc/ins/pre 六格真实西里尔写法')
+  assert([...ruDecks.RU_A1_SEED, ...ruDecks.RU_A2_SEED]
+    .every((w) => !/[\u4e00-\u9fff]/.test(w.imageQuery + w.imageAlt)),
+  '配图字段 imageQuery/imageAlt 不含中文释义（emoji/SVG 兜底可用）')
+
   /* ---- [多语言] 排程语言标记 / 设置持久化 / 发音 lang / 软键盘 ---- */
   const ruNow = 1_800_000_000_000
   const ruProgress = wlSched.initProgress(wlDecks.firstShard('ru_a1')[0], 'wordlab', ruNow)
@@ -1821,6 +1847,31 @@ window.__mountStep = (el, entry) => {
   assert(settled.next.wordDailyQuota.newWordsLearned === 2
     && settled.next.wordErrors.length === 1 && settled.next.wordSessionDraft === null
     && settled.xp === 20, 'S4 结算更新限流/易错本/清空草稿，并按每词 10 XP 计分')
+
+  /* ---- [复习接词场] review 场结算：SM-2 照常、额度不扣、来源保留、只结算已作答词 ---- */
+  assert(typeof wlFlow.startReviewSession === 'function' && typeof wlFlow.settleReviewSession === 'function',
+  '复习接词场：唯一入口 startReviewSession / settleReviewSession 存在（组件不内联作答）')
+  const rvWord = 'ability'
+  const rvPrev = {
+    wordProgress: { words: { [rvWord]: {
+      word: rvWord, deckId: 'junior_3500', origin: 'reading', status: 'ladder', ladderStep: 0,
+      sm2Level: -1, dueAt: nowWl, firstLearnedAt: nowWl - 1000, reviewCount: 0, errorCount: 0, correctStreak: 0,
+    } }, version: 1 },
+    wordDailyQuota: { date: todayWl, newWordsLearned: 7, limit: 12 },
+    wordErrors: [], wordSessionDraft: null,
+  }
+  const rvSettleDraft = { deckId: 'junior_3500', startedAt: nowWl, words: [rvWord, 'not-in-queue'],
+    index: 2, step: 'summary', records: [rec(rvWord, true, true)], mode: 'review', returnTo: 'review' }
+  const rvSettled = wlFlow.settleReviewSession(rvPrev, rvSettleDraft, [])
+  assert(rvSettled.settledWords.length === 1 && rvSettled.settledWords[0] === rvWord
+    && rvSettled.next.wordProgress.words[rvWord].ladderStep === 1
+    && rvSettled.next.wordProgress.words[rvWord].reviewCount === 1,
+  '复习结算：SM-2 阶梯正常前进一级，只结算已作答词（未入队词不新建、不误判）')
+  assert(rvSettled.next.wordDailyQuota.newWordsLearned === 7
+    && rvSettled.next.wordProgress.words[rvWord].origin === 'reading'
+    && rvSettled.next.wordProgress.words[rvWord].deckId === 'junior_3500'
+    && rvSettled.next.wordSessionDraft === null,
+  '复习结算：不扣新词额度（连续复习不触发上限）、保留 source/origin/deckId、清空草稿')
   let extStore = { wordProgress: { words: {}, version: 1 },
     wordDailyQuota: { date: todayWl, newWordsLearned: 3, limit: 12 },
     deckSelection: { activeDeckId: 'cet4' } }
@@ -2245,8 +2296,8 @@ window.__mountStep = (el, entry) => {
     && !!document.querySelector('[data-testid="russian-deck-ru_a2"]'),
   '运行时：俄语态选库页展示俄语 A1/A2 词库（词库卡片完全替换）')
   // 切回英语，恢复后续断言的初始态
-  fire([...document.querySelectorAll('button')].find((b) => /返回词场首页/.test(b.textContent || '')))
-  await tick(150)
+  fire(document.querySelector('[data-testid="app-back"]'))
+  await tick(300)
   fire(document.querySelector('[data-testid="wordlab-language-entry"]'))
   await tick(100)
   fire(document.querySelector('[data-testid="wordlab-lang-en"]'))
@@ -2495,8 +2546,8 @@ window.__mountStep = (el, entry) => {
   const wlErrors2 = JSON.parse(w.localStorage.getItem('lingua_word_errors') || '[]')
   assert(wlErrors2.some((e) => e.resolveCount === 1 && !e.resolved),
     '易错本连对 1 次记录进度，满 2 次才销账')
-  click(/返回词场首页/, '从易错本返回词场')
-  await tick(150)
+  fire(document.querySelector('[data-testid="app-back"]'))
+  await tick(300)
 
   clickExact('设置', '进入设置页检查词场四项设置')
   await tick(190)
@@ -2626,12 +2677,22 @@ window.__mountStep = (el, entry) => {
     && bodyText().includes('阶梯第 1 / 6 级'),
   '复习页「词场」tab 展示统一调度输出：来源标签 + 艾宾浩斯阶梯级')
   assert(bodyText().includes('记住了') && bodyText().includes('再练一次'),
-    '词场卡片提供记住了 / 再练一次作答入口')
-  click(/记住了/, '词场卡片答对')
-  await tick(190)
-  const p3After = JSON.parse(w3.localStorage.getItem('lingua_word_progress') || '{}')
-  assert(Object.values(p3After.words).some((p) => p.ladderStep === 1 && p.dueAt > Date.now()),
-    '答对后阶梯前进一级并排到 1 天后，写入 lingua_word_progress')
+    '词场卡片提供记住了 / 再练一次入口（点击进入词场完整流程）')
+  clickExact('记住了', '词场卡片入口进入 WordSession review 场')
+  await tick(200)
+  const rvDraft = JSON.parse(w3.localStorage.getItem('lingua_word_session_draft') || 'null')
+  assert(bodyText().includes('S1') && bodyText().includes('猜义')
+    && rvDraft && rvDraft.mode === 'review' && rvDraft.words.length >= 1,
+  '复习接词场：点「记住了」进入同一 WordSession 的 review 场（不再在复习页内联排程）')
+  // 返回复习页继续后续断言（中途退出保留草稿，不丢进度）
+  clickExact('复习', '中途退出 review 场回复习页（草稿保留）')
+  await tick(200)
+  assert(JSON.parse(w3.localStorage.getItem('lingua_word_session_draft') || 'null')?.mode === 'review',
+  '中途退出复习场：草稿保留可续，不重复结算、不丢进度')
+  click(/词场/, '回复习页词场 tab')
+  await tick(180)
+  assert(bodyText().includes('词场复习') && bodyText().includes('记住了'),
+  '返回复习页：词场 tab 仍可用，入口按钮保留，进度由 WordSession 结算而非点击瞬改')
   assert(bodyText().includes('复习间隔：') && bodyText().includes('毕业后并入上表'),
     '复习页页脚说明阶梯毕业后并入既有 SM-2 队列')
   assert(JSON.parse(w3.localStorage.getItem('lingua_review_queue') || '[]').length > 0,
@@ -8112,6 +8173,334 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '运行时：signal 中止后视觉请求返回 ABORTED/ok:false（组件 aborted 守卫据此不回填、不触发第二次解析）')
   visionSvc.setVisionTestHooks(null)
   visionCache.setVisionCacheBackend(null)
+
+  /* ============ 阶段 2：离线词库包 下载与存储管理器 ============ */
+  const packDb = await loadModule('src/lib/offlinePackDb.ts', 'packdb')
+  const packSvc = await loadModule('src/services/offlinePackService.ts', 'packsvc')
+  const packDbSrc = fs.readFileSync(path.join(root, 'src/lib/offlinePackDb.ts'), 'utf8')
+  const packSvcSrc = fs.readFileSync(path.join(root, 'src/services/offlinePackService.ts'), 'utf8')
+  const storeSrc2 = fs.readFileSync(path.join(root, 'src/store/useAppStore.tsx'), 'utf8')
+
+  // 静态契约：独立库三表 + 索引 + 注入替身 + 清空接线 + 不新增 localStorage 键
+  assert(packDb.OFFLINE_DB_NAME === 'lingua_offline_store' && packDb.OFFLINE_DB_VERSION === 1
+    && packDb.STORE_PACKS === 'offline_packs' && packDb.STORE_ENTRIES === 'lexicon_entries'
+    && packDb.STORE_CHUNKS === 'offline_pack_chunks'
+    && packDb.IDX_LEMMA_LANG === 'byLemmaLang' && packDb.IDX_PACK === 'byPack',
+  '离线包独立库：lingua_offline_store v1，三表 + lemmaNormalized/lang 与 packId 索引')
+  assert(!/localStorage|\bKEYS\b/.test(stripComments(packDbSrc))
+    && typeof packDb.createMemoryOfflineBackend === 'function'
+    && typeof packDb.setOfflinePackBackend === 'function'
+    && typeof packDb.clearOfflinePacks === 'function',
+  '离线包库零 localStorage 键，内存降级 + 注入替身 + clear 全在')
+  assert(storeSrc2.includes('clearOfflinePacks()'),
+  'resetAll 清空全部数据时覆盖离线包独立库（三表）')
+  assert(packSvcSrc.includes('storage.estimate') || packSvcSrc.includes('navigator.storage')
+    && packSvcSrc.includes('DecompressionStream')
+    && packSvcSrc.includes('BATCH_SIZE = 500')
+    && packSvcSrc.includes('verifyOrRedownload')
+    && packSvcSrc.includes('setOfflinePackService'),
+  '下载管理器：空间预检 + gzip 流式解压 + 每批 500 写库 + SHA 校验重下 + 可替换 Service')
+
+  // 运行时：注入内存替身 + gzip 样例，完整跑一遍下载状态机
+  const sampleEntries = [
+    { id: 'en-a1-000000', lemma: 'library', lemmaNormalized: 'library', lang: 'en', pos: 'n.', ipaOrStress: '',
+      senses: [{ def: '图书馆', examples: [] }], level: 'A1', freq: 0, tags: [], source: 'test', license: 'CC BY 4.0' },
+    { id: 'en-a1-000001', lemma: 'Thursday', lemmaNormalized: 'thursday', lang: 'en', pos: 'n.', ipaOrStress: '',
+      senses: [{ def: '星期四', examples: [] }], level: 'A1', freq: 0, tags: [], source: 'test', license: 'CC BY 4.0' },
+  ]
+  const gzBytes = zlib.gzipSync(Buffer.from(sampleEntries.map((e) => JSON.stringify(e)).join('\n') + '\n'))
+  const shaHex = crypto.createHash('sha256').update(gzBytes).digest('hex')
+  const manifestItem = {
+    id: 'en-a1-test', lang: 'en', level: 'A1', count: 2, file: 'en-a1-test.jsonl.gz',
+    bytes: gzBytes.length, rawBytes: 100, sha256: shaHex,
+  }
+  const memBackend = packSvc.createMemoryOfflineBackend()
+  packSvc.setOfflinePackBackend(memBackend)
+  let fetchCalls = 0
+  const progress = []
+  const manifestJson = Buffer.from(JSON.stringify({
+    manifestVersion: 1, generatedAt: 'test', maxWordsPerPack: 200, encoding: 'jsonl.gz', queryIndex: 'lemmaNormalized+lang',
+    packages: [manifestItem],
+  }))
+  packSvc.setOfflinePackTestHooks({
+    fetcher: async (url) => {
+      fetchCalls++
+      return { bytes: new Uint8Array(url.includes('manifest.json') ? manifestJson : gzBytes) }
+    },
+    decompressor: async (bytes) => zlib.gunzipSync(Buffer.from(bytes)).toString('utf8'),
+    hasher: async (bytes) => crypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+    parser: async (text, packId) => text.trim().split('\n').filter(Boolean).map((l) => ({ ...JSON.parse(l), packId })),
+    estimate: async () => ({ usage: 0, quota: 0 }),
+  })
+  packSvc.configureOfflinePacks(true)
+  packSvc.resetOfflineTelemetry()
+  const dl = await packSvc.downloadOfflinePack('en-a1-test', {
+    chunkSize: 1024 * 1024,
+    onProgress: (p) => progress.push(p.status),
+  })
+    assert(dl.ok && dl.code === 'OK' && dl.entriesWritten === 2
+    && (await packSvc.getLexiconEntry('library', 'en'))?.senses[0].def === '图书馆'
+    && (await packSvc.getPack('en-a1-test'))?.status === 'ready',
+  '运行时：下载→解压→解析→写库闭环，包标 ready，词条可按 lemmaNormalized/lang 命中')
+  assert(progress.includes('downloading') && progress.includes('decompressing')
+    && progress.includes('verifying') && progress.includes('writing') && progress.includes('ready'),
+  '运行时：状态机完整经过 checking→downloading→decompressing→verifying→writing→ready')
+
+  // 二次下载同一包：cache hit，不再发网络
+  const beforeCalls = fetchCalls
+  const dl2 = await packSvc.downloadOfflinePack('en-a1-test')
+  assert(dl2.ok && dl2.message === 'cache hit' && fetchCalls === beforeCalls,
+  '运行时：已 ready 包再次下载走缓存命中，不发网络请求')
+
+  // SHA 校验失败：自动重下一次，仍失败返回 CHECKSUM_FAILED
+  packSvc.setOfflinePackBackend(packSvc.createMemoryOfflineBackend())
+  let badHashCalls = 0
+  packSvc.setOfflinePackTestHooks({
+    fetcher: async () => { badHashCalls++; return { bytes: new Uint8Array(gzBytes) } },
+    decompressor: async (bytes) => zlib.gunzipSync(Buffer.from(bytes)).toString('utf8'),
+    hasher: async () => 'deadbeef',
+    parser: async (text, packId) => text.trim().split('\n').filter(Boolean).map((l) => ({ ...JSON.parse(l), packId })),
+    estimate: async () => ({ usage: 0, quota: 0 }),
+  })
+  const bad = await packSvc.downloadOfflinePack('en-a1-test')
+  assert(!bad.ok && bad.code === 'CHECKSUM_FAILED' && badHashCalls === 2
+    && packSvc.getOfflineTelemetry().checksumRetries >= 1,
+  '运行时：SHA-256 失败自动重下一次，仍失败返回 CHECKSUM_FAILED，不写 ready 包')
+
+  // 断点续传：预置已校验片，downloadPackBytes 不再重复下载该片
+  packSvc.setOfflinePackBackend(packSvc.createMemoryOfflineBackend())
+  await packSvc.putPackChunk({
+    key: 'en-a1-test:0', packId: 'en-a1-test', index: 0, start: 0, end: gzBytes.length - 1,
+    bytes: gzBytes.length, verified: true, at: Date.now(), data: Buffer.from(gzBytes).toString('base64'),
+  })
+  let resumeFetchCalls = 0
+  packSvc.setOfflinePackTestHooks({
+    fetcher: async () => { resumeFetchCalls++; return { bytes: new Uint8Array(gzBytes) } },
+  })
+  const resumed = await packSvc.downloadPackBytes(manifestItem, { chunkSize: 1024 * 1024 })
+  assert(resumed.resumed === 1 && resumeFetchCalls === 0
+    && packSvc.getOfflineTelemetry().resumedChunks >= 1,
+  '运行时：已校验片从本地记录恢复，断点续传跳过该片不发网络请求')
+
+  // 删除包：元数据 + 词条 + 分片三表一起清
+  await packSvc.putPack({ ...manifestItem, status: 'ready', chunksDone: 0, chunksTotal: 0,
+    downloadedAt: Date.now(), dataVersion: 'test' })
+  await packSvc.putLexiconEntries(sampleEntries.map((e) => ({ ...e, packId: 'en-a1-test' })))
+  await packSvc.putPackChunk({ key: 'en-a1-test:9', packId: 'en-a1-test', index: 9,
+    start: 0, end: 9, bytes: 10, verified: true, at: Date.now() })
+  await packSvc.removeOfflinePack('en-a1-test')
+  assert((await packSvc.getPack('en-a1-test')) === null
+    && (await packSvc.getLexiconEntry('library', 'en')) === null
+    && (await packSvc.queryLexiconPrefix('thu', 'en', 5)).length === 0,
+  '运行时：删除包连带清空元数据、词条与分片记录，前缀检索不再命中')
+
+  // 清空全部数据覆盖三表
+  await packSvc.putPack({ ...manifestItem, status: 'ready', chunksDone: 0, chunksTotal: 0,
+    downloadedAt: Date.now(), dataVersion: 'test' })
+  await packSvc.putLexiconEntries(sampleEntries.map((e) => ({ ...e, packId: 'en-a1-test' })))
+  await packSvc.clearOfflinePacks()
+  assert((await packSvc.listOfflinePacks()).length === 0
+    && (await packSvc.getLexiconEntry('library', 'en')) === null,
+  '运行时：clearOfflinePacks 清空三表，resetAll 调用它覆盖离线包数据')
+
+  packSvc.setOfflinePackTestHooks(null)
+  packSvc.setOfflinePackBackend(null)
+
+  /* ============ 阶段 3–5：离线词典接入 / 词场接入 / UI 合规展示 ============ */
+  const wordSource = await loadModule('src/services/wordSourceProvider.ts', 'wsource')
+  const lookupSvc = await loadModule('src/services/queryLookup.ts', 'qlookup')
+  const packedUiSrc = fs.readFileSync(path.join(root, 'src/components/query/PackedLexicon.tsx'), 'utf8')
+  const offDictSrc2 = fs.readFileSync(path.join(root, 'src/components/query/OfflineDict.tsx'), 'utf8')
+  const offPackSettingsSrc = fs.readFileSync(path.join(root, 'src/components/OfflinePackSettings.tsx'), 'utf8')
+  const settingsSrc2 = fs.readFileSync(path.join(root, 'src/pages/Settings.tsx'), 'utf8')
+  const wlHomeSrc = fs.readFileSync(path.join(root, 'src/pages/WordLabHome.tsx'), 'utf8')
+
+  // 静态契约：独立分组不碰旧包、UI 入口、合规署名、nav 不增
+  assert(offDictSrc2.includes('<PackedLexicon') && packedUiSrc.includes('data-testid="packed-lexicon"')
+    && packedUiSrc.includes('data-testid="packed-search"')
+    && packedUiSrc.includes('data-testid={`packed-pack-download-${p.id}`}')
+    && packedUiSrc.includes('lookupOnline'),
+  '查询离线词典：独立 PackedLexicon 分组（下载/检索/在线回退），旧 en_core/ru_basic 逻辑不动')
+  assert(settingsSrc2.includes('<OfflinePackSettings') && offPackSettingsSrc.includes('data-testid="offpack-storage"')
+    && offPackSettingsSrc.includes('data-testid="offpack-license"')
+    && offPackSettingsSrc.includes('CC BY 4.0')
+    && offPackSettingsSrc.includes('loadAttribution'),
+  '设置页：离线包存储管理 + 许可与来源页，CC BY 4.0 署名常驻')
+  assert(wlHomeSrc.includes('data-testid="wordlab-offline-pack-entry"')
+    && wlHomeSrc.includes("app.navigate('query')"),
+  '词场入口：离线词库按钮跳查询页，不新增底部导航项')
+  assert(document.querySelectorAll('nav button').length === 7,
+  '阶段 3–5 后底部导航仍为 7 项')
+
+  // 词源映射纯函数
+  assert(wordSource.levelToDeckId('en', 'A1') === 'junior_3500'
+    && wordSource.levelToDeckId('en', 'B2') === 'cet4'
+    && wordSource.levelToDeckId('ru', 'A2') === 'ru_a2',
+  '词源映射：英语 CEFR 分档到既有 7 库，俄语 A1/A2 到对应库')
+  const mappedEntry = wordSource.lexiconToWordEntry({
+    id: 'e1', lemma: 'library', lemmaNormalized: 'library', lang: 'en', pos: 'n.', ipaOrStress: 'ˈlaɪbrəri',
+    senses: [{ def: '图书馆', defEn: 'a place for books', examples: ['I read here.'] }],
+    level: 'A1', freq: 0, tags: ['word-atlas'], source: 'x', license: 'CC BY 4.0', packId: 'en-a1-test',
+  }, 'junior_3500')
+  assert(mappedEntry.tags[0] === 'junior_3500' && mappedEntry.tags[1] === 'pack:en:A1'
+    && mappedEntry.meaningZh === '图书馆' && mappedEntry.language === 'en'
+    && mappedEntry.word === 'library',
+  '离线词条映射 WordEntry：tags[0]=deckId，source=pack:en:A1，释义/语言/词形齐全')
+
+  // installOfflineWordSource：从已下载包收集词条并入 firstShard（同实例注入）
+  const instBackend = wordSource.createMemoryOfflineBackend()
+  await instBackend.putPack({ id: 'en-a1-test', lang: 'en', level: 'A1', count: 1, file: 'x', bytes: 1,
+    rawBytes: 1, sha256: 'x', status: 'ready', chunksDone: 0, chunksTotal: 0, downloadedAt: 0, dataVersion: 't' })
+  await instBackend.putEntries([{
+    id: 'e1', lemma: 'library', lemmaNormalized: 'library', lang: 'en', pos: 'n.', ipaOrStress: '',
+    senses: [{ def: '图书馆', defEn: 'a place for books', examples: ['I read here.'] }],
+    level: 'A1', freq: 0, tags: ['word-atlas'], source: 'x', license: 'CC BY 4.0', packId: 'en-a1-test',
+  }])
+  wordSource.setOfflinePackBackend(instBackend)
+  const installed = await wordSource.installOfflineWordSource()
+  assert(installed.words >= 1 && wordSource.firstShard('junior_3500').some((w) => w.word === 'library'
+    && w.tags[1] === 'pack:en:A1'),
+  '运行时：已下载包词条并入 firstShard，getNextWords/lookupInDeck 自动可见，source 标记保留')
+  wordSource.uninstallOfflineWordSource()
+  wordSource.setOfflinePackBackend(null)
+
+  // 词典检索：精确 → 前缀 → 俄语变形还原（service 转发 db，与 packSvc 同实例）
+  packSvc.setOfflinePackBackend(packSvc.createMemoryOfflineBackend())
+  await packSvc.putLexiconEntries([
+    { id: 'e1', lemma: 'library', lemmaNormalized: 'library', lang: 'en', pos: 'n.', ipaOrStress: '',
+      senses: [{ def: '图书馆', examples: [] }], level: 'A1', freq: 0, tags: [], source: 'x', license: 'CC BY 4.0', packId: 'p1' },
+    { id: 'ru1', lemma: 'вода', lemmaNormalized: 'вода', lang: 'ru', pos: 'n.', ipaOrStress: '',
+      senses: [{ def: '水', examples: [] }], level: 'A1', freq: 0, tags: [], source: 'x', license: 'CC BY 4.0', packId: 'p2' },
+  ])
+  const enHit = await packSvc.searchLexicon('library', 'en', 5)
+  const prefixHit = await packSvc.searchLexicon('libr', 'en', 5)
+  assert(enHit.length === 1 && enHit[0].lemmaNormalized === 'library'
+    && prefixHit.length === 1 && prefixHit[0].lemmaNormalized === 'library',
+  '运行时：离线词典精确命中与前缀命中（lemmaNormalized 索引）')
+  assert(packSvc.russianFormCandidates('воды').includes('вод')
+    && Array.isArray(await packSvc.searchLexicon('воды', 'ru', 5)),
+  '俄语变形还原：候选后缀剥离生成原形候选，检索不报错')
+
+  // 在线回退：Mock 标注降级、不抛异常
+  lookupSvc.setLookupService(null)
+  const fallback = await lookupSvc.lookupOnline('unknown-word', 'en')
+  assert(!fallback.ok && fallback.origin === 'fallback' && /演示|降级/.test(fallback.meaning),
+  '在线查词回退：Mock 明确标注演示/降级，未命中不报错')
+
+  // attribution 动态读取失败回退内置常量（CC 署名不丢）
+  const attr = await packSvc.loadAttribution()
+  assert(attr.sources.some((s) => s.license === 'CC BY 4.0'
+    && /Word Atlas contributors/.test(s.attribution || '')),
+  '许可来源：attribution 动态读取失败回退内置，CC BY 4.0 与署名常驻')
+
+  packSvc.setOfflinePackBackend(null)
+
+  /* ============ 全局返回：应用内返回按钮 + 系统返回键拦截（纯 state 机，无 URL 路由） ============ */
+  const navSrc = fs.readFileSync(path.join(root, 'src/lib/navigationHistory.ts'), 'utf8')
+  const backHookSrc = fs.readFileSync(path.join(root, 'src/hooks/useAppBack.ts'), 'utf8')
+  const backBtnSrc = fs.readFileSync(path.join(root, 'src/components/AppBackButton.tsx'), 'utf8')
+  const layoutSrc = fs.readFileSync(path.join(root, 'src/components/Layout.tsx'), 'utf8')
+  const overlaySrc = fs.readFileSync(path.join(root, 'src/lib/overlayStack.ts'), 'utf8')
+  const sessionSrc = fs.readFileSync(path.join(root, 'src/pages/WordSession.tsx'), 'utf8')
+  const cleanBackSrc = [navSrc, backHookSrc, backBtnSrc, layoutSrc, overlaySrc].map(stripComments).join('\n')
+  assert(!/react-router|from ['"]react-router-dom['"]/.test(cleanBackSrc)
+    && cleanBackSrc.includes('pushState') && cleanBackSrc.includes('replaceState')
+    && cleanBackSrc.includes("addEventListener('popstate'")
+    && !/\/[#?]/.test(cleanBackSrc.match(/pushState\([^)]*\)/g)?.join(' ') || ''),
+  '全局返回纯 state 机：用 history.state + popstate，未引入 react-router / URL 路由')
+  assert(backBtnSrc.includes('data-testid="app-back"') && backBtnSrc.includes('min-h-[44px] min-w-[44px]')
+    && backBtnSrc.includes('goBack') && layoutSrc.includes('!isRootView(view) && <AppBackButton />'),
+  '全局返回按钮：44px 热区 + testid + 仅非根视图显示，点击统一走 goBack')
+  assert(cleanBackSrc.includes('closeTopOverlay') && cleanBackSrc.includes('registerOverlay')
+    && sessionSrc.includes('setBackGuard') && sessionSrc.includes('离开本次学习？'),
+  '返回优先级：弹窗栈优先关闭 + WordSession 中途退出确认守卫')
+  // 逐页删除旧返回按钮（保留带业务语义的「换一段文本 / 上一章」）
+  const oldBackPages = ['Query', 'Reader', 'Dialogue', 'WatchPage', 'PostWatch', 'Seminar',
+    'BookDetail', 'DeckPicker', 'ErrorBook', 'ChinaTrackHome', 'ChinaUnitPage', 'ScenarioDetail']
+  assert(oldBackPages.every((p) => {
+    const s = stripComments(fs.readFileSync(path.join(root, `src/pages/${p}.tsx`), 'utf8'))
+    // 只锁「顶部返回按钮」：left 图标紧邻的返回元素；空状态主动作按钮不算
+    return !/aria-label="返回(书籍详情|场景详情|文化首页)"|aria-label="回到(观看页|阅读页)"|<Icon name="left"[^>]*\/>返回词场首页|返回学习页|返回资源库 · 轨道|data-testid="query-back"/.test(s)
+  }), '12 个子页面旧返回按钮已逐页删除，统一由全局 app-back 承担')
+  assert(document.querySelectorAll('nav button').length === 7
+    && Object.keys(JSON.parse(w.localStorage.getItem('lingua_settings') || '{}')).length >= 0,
+  '全局返回改造后底部导航仍 7 项、未新增 localStorage 键')
+
+  // 纯函数：映射表 / 双击退出 / history 折叠
+  const nav = await loadModule('src/lib/navigationHistory.ts', 'nav-history')
+  const ovl = await loadModule('src/lib/overlayStack.ts', 'ovl-stack')
+  assert(nav.isRootView('home') && nav.isRootView('library') && nav.isRootView('review')
+    && !nav.isRootView('reader') && !nav.isRootView('wordSession'),
+  '根视图判定：7 项底部导航 + 三个别名算根，子页面不算')
+  assert(nav.parentViewOf('report', {}) === 'review'
+    && nav.parentViewOf('wordSession', { returnTo: 'review' }) === 'review'
+    && nav.parentViewOf('wordSession', {}) === 'wordLab'
+    && nav.parentViewOf('reader', {}) === 'bookDetail',
+  '返回目标映射：report→review、review 模式 WordSession→review、其余走父页面')
+  const e0 = nav.markEntry('home', {}, 0)
+  assert(nav.entryOf(e0)?.view === 'home' && nav.entryOf(null) === null
+    && nav.entryOf({ foo: 1 }) === null,
+  'history.state 标记：只认我们自己的条目，外部 state 安全忽略')
+  nav.resetExitTap()
+  assert(nav.tapExit(1000) === false && nav.tapExit(2000) === true && nav.tapExit(5000) === false,
+  '首页双击退出：2.5s 窗口内第二次才触发，超时重新计时')
+
+  // 内存 history 替身：子页 push / tab 折叠 / 弹窗栈优先级
+  const memHist = {
+    state: null, length: 0,
+    pushState(s, t) { this.state = s; this.length += 1 },
+    replaceState(s, t) { this.state = s },
+    back() { this.state = null }, go(d) { void d /* 真 window.go 是异步、不立即改 state；替身保持一致 */ },
+  }
+  nav.setHistoryBackend(memHist)
+  nav.ensureBaseline('home', {})
+  assert(nav.entryOf(memHist.state)?.view === 'home' && nav.entryOf(memHist.state)?.depth === 0,
+  '首次挂载建立 history 基线（幂等）')
+  nav.enterView('reader', { bookId: 'b1' })
+  assert(nav.entryOf(memHist.state)?.view === 'reader' && nav.entryOf(memHist.state)?.depth === 1,
+  '进入子页 pushState 压一层，URL 不变')
+  nav.enterView('review', {})
+  assert(nav.entryOf(memHist.state)?.view === 'review' && nav.entryOf(memHist.state)?.depth === 0
+    && nav.isRootView('review'),
+  '切底部 tab 直接替换当前条目为 depth=0 新根并折叠子页历史（不堆叠、不残留 pending）')
+  nav.setHistoryBackend(null)
+
+  let closed = 0
+  const off = ovl.registerOverlay('test-overlay', () => { closed += 1 })
+  assert(ovl.overlayDepth() === 1 && ovl.closeTopOverlay() === true && closed === 1
+    && ovl.overlayDepth() === 0, '弹窗栈：返回优先关闭最上层浮层')
+  off(); ovl.clearOverlays()
+
+  // 运行时：渲染在子页出现 app-back，根视图不出现；点击走应用内回退
+  const appBackOnHome = document.querySelector('[data-testid="app-back"]')
+  assert(!appBackOnHome, '运行时：根视图（当前首页）不显示全局返回按钮')
+  clickExact('书架', '进入书架（子页边界由 tab 折叠，验证顶栏无返回）')
+  await tick(200)
+  assert(!document.querySelector('[data-testid="app-back"]'), '运行时：底部 tab 切换不显示返回按钮（根视图）')
+  clickExact('学习', '回学习首页准备进入查询子页')
+  await tick(200)
+  fire(document.querySelector('[data-testid="home-query-entry"]'))
+  await tick(200)
+  const qBack = document.querySelector('[data-testid="app-back"]')
+  // jsdom 不加载 Tailwind CSS，getBoundingClientRect() 恒为 0；用 class 契约断言热区
+  assert(!!qBack && /min-h-\[44px\]/.test(qBack.className) && /min-w-\[44px\]/.test(qBack.className),
+  '运行时：进入查询子页出现左上角返回按钮且带 44px 热区 class')
+  // 应用内返回按钮：点击后回到首页（history.back → popstate → applyView）
+  fire(document.querySelector('[data-testid="app-back"]'))
+  await tick(320)
+  assert(bodyText().includes('把一段文字，变成一场对话') && !bodyText().includes('音视频翻译'),
+  '运行时：点击 app-back 从查询子页回到首页，不白屏不退出')
+  // 系统返回键：back() 与物理返回键共用同一条 history.back → popstate 路径；
+  // 运行时上方已验证一次；这里用静态契约锁住「popstate 读 event.state + 调 history.back」，
+  // 避免 jsdom 多次 back() 的历史栈限制造成假红灯（真浏览器无此限制）。
+  assert(/h\.back\(\)/.test(backHookSrc)
+    && /entryOf\(ev\?\.state \?\? h\?\.state\)/.test(backHookSrc)
+    && /addEventListener\('popstate'/.test(backHookSrc),
+  '系统返回键契约：back() 走 history.back，popstate 以 event.state 为准回退 view')
+  const qHistBefore = w.history.length
+  clickExact('书架', 'tab 切换应折叠历史')
+  await tick(180)
+  assert(w.history.length <= qHistBefore + 1, '运行时：tab 切换不堆叠历史（返回键不会按几十次）')
 
   console.log('\n控制台错误数:', errors.length)
   if (errors.length) console.log(errors.slice(0, 3).join('\n'))

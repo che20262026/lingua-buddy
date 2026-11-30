@@ -3,16 +3,17 @@ import { useApp } from '../store/useAppStore'
 import { firstShard, DECK_META } from '../data/wordDecks'
 import { fetchWordMedia, imageSrc } from '../services/wordMedia'
 import { coachWordSession } from '../services/wordCoach'
-import { buildChoices, compareSpelling, finishWordSession, maskTargetWord, yiConfusion, type ConfusableHint, type SpellingCell } from '../lib/wordLabFlow'
+import { buildChoices, compareSpelling, finishWordSession, maskTargetWord, settleReviewSession, yiConfusion, type ConfusableHint, type SpellingCell } from '../lib/wordLabFlow'
 import { applyPronunciationResults } from '../services/pronunciation'
 import { speak } from '../lib/speech'
-import { Card, Chip, EmptyState, Icon, ProgressBar, SectionTitle } from '../components/ui'
+import { Card, Chip, EmptyState, Icon, Modal, ProgressBar, SectionTitle } from '../components/ui'
+import { setBackGuard } from '../lib/overlayStack'
 import { HighlightSentence, WordReadAloud, pickReadAloudSentence } from '../components/WordReadAloud'
 import { PronunciationLab } from '../components/PronunciationLab'
 import { RussianGrammarCard } from '../components/RussianGrammarCard'
 import { PronunciationStep } from '../components/PronunciationStep'
 import { challengerFor } from '../data/wordDecks/pronunciationChallengers'
-import type { PronunciationCompletion, StepRecord, WordEntry, WordMedia, WordSessionDraft } from '../wordLabTypes'
+import type { DeckId, PronunciationCompletion, StepRecord, WordEntry, WordMedia, WordSessionDraft } from '../wordLabTypes'
 /** [成长系统] 所有新词 / 重拼 / 跟读标记都走统一发放入口 */
 import { XP_RULES } from '../growthTypes'
 import { todayKey } from '../lib/storage'
@@ -48,6 +49,24 @@ function blankRecord(spellingMode: 'typing' | 'handwriting'): StepRecord {
 export function WordSession() {
   const app = useApp()
   const draft = app.data.wordSessionDraft
+  /**
+   * [复习接词场] 从复习页 navigate('wordSession', {mode:'review', wordIds, returnTo}) 进入时，
+   * 若草稿未就绪（如直接刷新 / 草稿被清），用 params 现场补一份 review 草稿，
+   * 复用同一 SessionBody 五步闭环，不新写任何拼写/判题逻辑。
+   */
+  if (!draft && app.params.mode === 'review' && app.params.wordIds?.length) {
+    const words = app.params.wordIds.map((w) => w.toLowerCase().trim()).filter(Boolean).slice(0, 5)
+    if (words.length) {
+      const findEntry = (w: string) => app.data.wordProgress.words[w]?.deckId
+      const deckId = (findEntry(words[0]) as DeckId | undefined) || 'senior_5000'
+      const reviewDraft: WordSessionDraft = {
+        deckId, startedAt: Date.now(), words, index: 0, step: 'guess', records: [],
+        mode: 'review', returnTo: 'review',
+      }
+      app.update((prev) => ({ ...prev, wordSessionDraft: reviewDraft }))
+      return <SessionBody draft={reviewDraft} />
+    }
+  }
   if (!draft) {
     return (
       <div className="animate-in">
@@ -87,6 +106,8 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
   const spellRef = useRef<HTMLInputElement | null>(null)
   const [media, setMedia] = useState<WordMedia | null>(null)
   const [errors, setErrors] = useState<LocalError[]>([])
+  /** [全局返回] 中途退出确认：草稿实时保存可续学，但返回前明确告知，避免误触丢进度 */
+  const [exitConfirm, setExitConfirm] = useState(false)
   const [handwritingMode, setHandwritingMode] = useState<'typing' | 'handwriting'>(data.settings.wordSpellingMode)
   /** [AI 发音评测] 词卡上的发音练习面板是否展开；它是闭环之外的辅助面板，不参与状态机 */
   const [pronOpen, setPronOpen] = useState(false)
@@ -159,6 +180,13 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
       canvas.removeEventListener('pointerup', up)
     }
   }, [draft.step, handwritingMode, wordKey])
+
+  /** [全局返回] 学习进行中拦截返回键：弹确认，草稿保留可续学；结算页不拦截 */
+  useEffect(() => {
+    if (draft.step === 'summary') { setBackGuard(null); return }
+    setBackGuard(() => { setExitConfirm(true); return true })
+    return () => setBackGuard(null)
+  }, [draft.step])
 
   const choices = entry ? buildChoices(entry, draft.deckId) : []
 
@@ -273,8 +301,31 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
   const wordLimit = quotaToday ? data.wordDailyQuota.limit : data.settings.wordDailyLimit
   const retryCount = draft.records.filter(Boolean)
     .filter((r) => r.spellingPassed && r.spellingTries >= 2).length
-  const estimatedXp = draft.words.length * XP_RULES.word_complete + retryCount * XP_RULES.spelling_retry
+  const isReview = draft.mode === 'review'
+  const estimatedXp = isReview
+    ? draft.words.length * XP_RULES.review_batch
+    : draft.words.length * XP_RULES.word_complete + retryCount * XP_RULES.spelling_retry
   const finish = () => {
+    /** [复习接词场] 复习场独立结算：SM-2 排程照常，不扣新词额度、不发「新词 XP」 */
+    if (draft.mode === 'review') {
+      const { next, settledWords } = settleReviewSession(data, draft, errors)
+      const today = todayKey()
+      let gained = 0
+      for (const word of settledWords) {
+        const r = app.awardXp({
+          id: `review:${today}:${draft.startedAt}:${word}`,
+          source: 'review', action: 'review_batch', amount: XP_RULES.review_batch,
+          meta: { reviewWord: true },
+        })
+        if (r.granted) gained += r.amount
+      }
+      app.update(() => applyPronunciationResults(next, readAloudResults))
+      app.notify(gained > 0
+        ? `复习完成，${settledWords.length} 个词已按 SM-2 重新排程，+${gained} XP`
+        : `复习完成，${settledWords.length} 个词已按 SM-2 重新排程`)
+      app.navigate(draft.returnTo ?? 'review')
+      return
+    }
     const { next } = finishWordSession(data, draft, errors)
     /** [S2.5 修改点] 只多这一行：结算后合并跟读结果，不触碰额度 / 拼写易错本 */
     app.update(() => applyPronunciationResults(next, readAloudResults))
@@ -353,14 +404,14 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
       <div className="animate-in space-y-5">
         <section className="rounded-[28px] border border-white/80 bg-gradient-to-br from-white via-brand-50/70 to-sun-100/60 p-5 shadow-card">
           <p className="text-[10px] font-black tracking-[0.16em] text-brand-600">S4 · 本场结算</p>
-          <h2 className="mt-1 font-display text-2xl font-black text-ink">这一批新词，已经出发了 🎒</h2>
+          <h2 className="mt-1 font-display text-2xl font-black text-ink">{isReview ? '这一批复习词，已重新排程 🔁' : '这一批新词，已经出发了 🎒'}</h2>
           <p className="mt-2 text-xs leading-relaxed text-muted">
-            {meta.name} · 共 {coaching.stats.total} 词 · 猜义命中 {coaching.stats.guessedRight} · 拼写通过 {coaching.stats.spelledRight}
+            {isReview ? '复习场' : meta.name} · 共 {coaching.stats.total} 词 · 猜义命中 {coaching.stats.guessedRight} · 拼写通过 {coaching.stats.spelledRight}
           </p>
         </section>
 
         <Card>
-          <SectionTitle title="WordCoach 教练说" subtitle="两句话，不多说。" right={<Chip tone="mint">+{draft.words.length * 10} XP</Chip>} />
+          <SectionTitle title="WordCoach 教练说" subtitle="两句话，不多说。" right={<Chip tone="mint">+{isReview ? draft.words.length * XP_RULES.review_batch : draft.words.length * XP_RULES.word_complete} XP</Chip>} />
           <div className="rounded-2xl bg-gradient-to-br from-brand-50 to-mint-100/60 p-4">
             <p className="text-xs font-bold leading-relaxed text-ink">{coaching.encourage}</p>
             <p className="mt-2 text-xs leading-relaxed text-brand-700">{coaching.suggestion}</p>
@@ -377,9 +428,11 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
           <SectionTitle title="本次 XP 明细" subtitle="XP 只奖励完整走完五步的词，不按点击次数发放。"
             right={<Chip tone="mint">预计 +{estimatedXp} XP</Chip>} />
           <div className="space-y-2">
-            {[
-              [`新词完成 ${draft.words.length} × ${XP_RULES.word_complete}`, `${draft.words.length * XP_RULES.word_complete} XP`],
-              [`拼错后重拼正确 ${retryCount} × ${XP_RULES.spelling_retry}`, `${retryCount * XP_RULES.spelling_retry} XP`],
+            {            [
+              [isReview ? `复习完成 ${draft.words.length} × ${XP_RULES.review_batch}` : `新词完成 ${draft.words.length} × ${XP_RULES.word_complete}`,
+                `${draft.words.length * (isReview ? XP_RULES.review_batch : XP_RULES.word_complete)} XP`],
+              [isReview ? '复习场不扣新词额度' : `拼错后重拼正确 ${retryCount} × ${XP_RULES.spelling_retry}`,
+                isReview ? '0 额度' : `${retryCount * XP_RULES.spelling_retry} XP`],
               ['跟读朗读 / 跳过跟读', '0 XP'],
             ].map(([label, value]) => (
               <div key={label} className="flex items-center justify-between gap-2 rounded-2xl bg-white/70 px-3 py-2">
@@ -388,7 +441,11 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
               </div>
             ))}
           </div>
-          {learnedToday >= wordLimit ? (
+          {isReview ? (
+            <p className="mt-3 rounded-2xl bg-mint-100/60 px-3 py-2.5 text-[11px] font-bold leading-relaxed text-emerald-700">
+              复习场不消耗今日新词额度，新词上限与每日新词 XP 完全不受影响。
+            </p>
+          ) : learnedToday >= wordLimit ? (
             <p className="mt-3 rounded-2xl bg-sun-100/70 px-3 py-2.5 text-[11px] font-bold leading-relaxed text-[#8a5b08]">
               今日新词已达标，继续学习不再发放新词 XP，复习仍可获得 XP。
             </p>
@@ -443,6 +500,7 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
   const isRuStep = entry?.language === 'ru'
 
   return (
+    <>
     <div className="wl-stage animate-in">
       {/* 进度条：没有返回上一步按钮 —— 融入渐层的轻量毛玻璃条 */}
       <div className="wl-glass mx-auto max-w-[600px] rounded-2xl p-3.5">
@@ -773,5 +831,12 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
         </div>
       )}
     </div>
+    {/* [全局返回] 中途退出确认：挂在 animate-in 容器之外，fixed 定位不被 transform 破坏；草稿保留可续学 */}
+    <Modal open={exitConfirm} title="离开本次学习？" danger
+      desc="当前进度会自动保存为草稿，下次进入词场可以继续；本场尚未结算的词不会计入今日额度。"
+      confirmText="确认离开" cancelText="继续学习"
+      onClose={() => setExitConfirm(false)}
+      onConfirm={() => { setExitConfirm(false); setBackGuard(null); app.goBack() }} />
+    </>
   )
 }

@@ -9,6 +9,7 @@
  */
 import { useEffect, type Ref } from 'react'
 import { Icon } from '../ui'
+import { useOverlayRegistration } from '../../hooks/useOverlayRegistration'
 
 export interface CameraOverlayProps {
   videoRef: Ref<HTMLVideoElement>
@@ -19,6 +20,7 @@ export interface CameraOverlayProps {
 }
 
 export function CameraOverlay({ videoRef, onCapture, onCancel, working = false, error = '' }: CameraOverlayProps) {
+  useOverlayRegistration('camera-overlay', true, onCancel)
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
     const previousScrollY = window.scrollY || 0

@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { dueWords, wordLabStats } from '../lib/wordScheduler'
 import { remainingQuota, startWordSession, SESSION_SIZE } from '../lib/wordLabFlow'
 import { DECK_IDS, DECK_META, firstShard } from '../data/wordDecks'
+import { installOfflineWordSource } from '../services/wordSourceProvider'
 import { Card, Chip, EmptyState, Icon, ProgressBar, ProgressRing, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 /**
  * 词场首页（S0 限流在这里把关）：
@@ -34,8 +36,12 @@ export function WordLabHome() {
   const app = useApp()
   const { data } = app
   const [moreOpen, setMoreOpen] = useState(false)
+  /** [阶段 4] 挂载时把已下载离线包词条并入词场词源（幂等，失败静默降级） */
+  useEffect(() => { void installOfflineWordSource().catch(() => {}) }, [])
   /** [多语言] 语言切换底部面板开关；当前语言来自 settings.wordLanguage（持久化、不新增键） */
   const [langOpen, setLangOpen] = useState(false)
+  /** [全局返回] 语言面板打开时，系统返回键优先关闭它 */
+  useOverlayRegistration('wordlab-language-sheet', langOpen, () => setLangOpen(false))
   const currentLang = data.settings.wordLanguage ?? 'en'
   /** 按当前语言取可选词库：俄语只展示 ru_a1/ru_a2，英语展示原 7 库 */
   const visibleDecks = currentLang === 'ru'
@@ -146,6 +152,11 @@ export function WordLabHome() {
                   <button type="button" onClick={() => app.navigate('deckPicker')}
                     className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
                     <Icon name="book" size={14} />换词库
+                  </button>
+                  {/* [阶段 4/5] 离线词库入口：耗尽时可下载对应等级包继续学，不新增底栏 */}
+                  <button type="button" data-testid="wordlab-offline-pack-entry" onClick={() => app.navigate('query')}
+                    className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
+                    <Icon name="download" size={14} />离线词库
                   </button>
                 </div>
               </div>

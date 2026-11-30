@@ -9,6 +9,7 @@
  */
 
 import { Icon } from './ui'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 export interface VoiceNotice {
   title: string
@@ -23,6 +24,7 @@ export interface VoiceSupportDialogProps {
 }
 
 export function VoiceSupportDialog({ notice, onClose }: VoiceSupportDialogProps) {
+  useOverlayRegistration('voice-support', true, onClose)
   return (
     <div className="voice-notice-backdrop fixed inset-0 z-[80] flex items-center justify-center p-4"
       role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>

@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 1,
+  "generatedAt": "2026-11-29T14:57:51.936Z",
+  "maxWordsPerPack": 200,
+  "encoding": "JSONL + gzip (one entry per line)",
+  "queryIndex": "lemmaNormalized + lang",
+  "packages": [
+    {
+      "id": "en-a1-test",
+      "lang": "en",
+      "level": "A1",
+      "count": 50,
+      "file": "en-a1-test.jsonl.gz",
+      "bytes": 8736,
+      "rawBytes": 29706,
+      "sha256": "263946a0cddef5091db1bc884aefdf8ae9174fec0e72e79046a095702d736aa2"
+    },
+    {
+      "id": "ru-A1-test",
+      "lang": "ru",
+      "level": "A1",
+      "count": 50,
+      "file": "ru-A1-test.jsonl.gz",
+      "bytes": 2324,
+      "rawBytes": 17711,
+      "sha256": "c7c25a4775ec030b772e91a33a5fc82c38941b3e501fd739862427a0dce85693"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { Chip, Icon } from './ui'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 import { OXFORD_DISCLAIMER, type OxfordEntry } from '../data/oxfordGlossary'
 
 interface WordPanelProps {
@@ -17,6 +18,7 @@ interface WordPanelProps {
  * 同一份组件同时用于「桌面右侧栏」与「小屏右侧抽屉」，避免两套 DOM。
  */
 export function WordPanel({ entry, alreadySaved, compact = false, onClose, onAddToReview, onSpeak, onAddToWordLab }: WordPanelProps) {
+  useOverlayRegistration('word-panel', true, onClose)
   return (
     <section data-word-panel="true" role="dialog" aria-modal="false" aria-label={`${entry.word} 词典释义`}
       className={`card border-brand-100 shadow-float ${compact ? '!p-3.5' : '!p-4'}`}>

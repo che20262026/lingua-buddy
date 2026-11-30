@@ -1,0 +1,97 @@
+/**
+ * [阶段 4 · 词场接入] WordSourceProvider
+ * ------------------------------------------------------------------
+ * 合并「内置种子 + 已下载离线包词源」：
+ * - 把离线包 LexiconEntry 映射成词场 WordEntry（tags[0]=deckId，tags[1]=pack 来源标记）；
+ * - 通过 setDeckExtraWords 注入 firstShard，于是 getNextWords / lookupInDeck /
+ *   buildChoices 自动看到离线包词条，五步状态机与结算函数一行不改；
+ * - 默认不注入（旧行为逐字不变）；installOfflineWordSource() 在词场首页挂载时调用。
+ *
+ * source 标记：pack:<lang>:<level>（写入 tags[1]，结算时随 entry.tags 保留）。
+ * 每日上限、单场 5 词、S3 隐藏词形、SM-2 全部由既有逻辑负责，本模块不碰。
+ */
+/**
+ * [可测性] 转发库层注入出口：冒烟分别 loadModule 时，本模块 import 的 db
+ * 与外部 db 是两个实例，统一从本模块注入才能作用于 collectPackWords。
+ */
+export { setOfflinePackBackend, createMemoryOfflineBackend } from '../lib/offlinePackDb'
+export { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'
+
+import { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'
+import { listOfflinePacks, queryLexiconPrefix } from '../lib/offlinePackDb'
+import type { DeckId, WordEntry } from '../wordLabTypes'
+import type { LexiconEntry } from './offlinePackTypes'
+
+/** 等级 → 目标 deckId（英语分档、俄语 A1/A2） */
+export function levelToDeckId(lang: 'en' | 'ru', level: string): DeckId {
+  const l = String(level).toUpperCase()
+  if (lang === 'ru') return l === 'A2' ? 'ru_a2' : 'ru_a1'
+  const map: Record<string, DeckId> = {
+    A1: 'junior_3500', A2: 'junior_3500', B1: 'senior_5000',
+    B2: 'cet4', C1: 'cet6', C2: 'ielts_75',
+  }
+  return map[l] || 'senior_5000'
+}
+
+/** LexiconEntry → WordEntry；tags[0] 必须是 deckId（initProgress 据此归档） */
+export function lexiconToWordEntry(e: LexiconEntry, deckId: DeckId): WordEntry {
+  const source = `pack:${e.lang}:${e.level}`
+  return {
+    word: e.lemmaNormalized,
+    phonetic: e.ipaOrStress ? `/${e.ipaOrStress}/` : '',
+    pos: e.pos || '',
+    meaningZh: e.senses[0]?.def || '',
+    meaningEn: e.senses[0]?.defEn || '',
+    tags: [deckId, source, ...(e.tags || [])],
+    cefr: (['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].includes(e.level) ? e.level : 'B1') as WordEntry['cefr'],
+    examples: (e.senses[0]?.examples || []).map((s) => s.split(' — ')[0]),
+    imageQuery: `simple illustration for ${e.lemma}`,
+    imageAlt: `Illustration for ${e.lemma}`,
+    imageUrl: '',
+    collocations: e.synonyms || [],
+    language: e.lang === 'ru' ? 'ru' : 'en',
+    level: e.level,
+  }
+}
+
+/** 从已下载包收集词条并按 deckId 分组（导出供冒烟直测） */
+export async function collectPackWords(): Promise<Map<DeckId, WordEntry[]>> {
+  const byDeck = new Map<DeckId, WordEntry[]>()
+  const packs = await listOfflinePacks()
+  for (const meta of packs) {
+    if (meta.status !== 'ready') continue
+    const lang = meta.lang
+    const entries = await queryLexiconPrefix('', lang, 100000)
+    const deckId = levelToDeckId(lang, meta.level)
+    const list = byDeck.get(deckId) || []
+    for (const e of entries) {
+      // 只收当前包自己的词条，避免把别的等级词重复塞进同一 deck
+      if (e.packId !== meta.id) continue
+      if (list.some((w) => w.word === e.lemmaNormalized)) continue
+      list.push(lexiconToWordEntry(e, deckId))
+    }
+    byDeck.set(deckId, list)
+  }
+  return byDeck
+}
+
+/** 安装离线包词源：先清空旧注入，再按已下载包重挂（幂等） */
+export async function installOfflineWordSource(): Promise<{ decks: number; words: number }> {
+  clearDeckExtraWords()
+  const byDeck = await collectPackWords()
+  let words = 0
+  for (const [deckId, list] of byDeck) {
+    if (!list.length) continue
+    setDeckExtraWords(deckId, list)
+    words += list.length
+  }
+  return { decks: byDeck.size, words }
+}
+
+/** 卸载（冒烟隔离用） */
+export function uninstallOfflineWordSource(): void { clearDeckExtraWords() }
+
+/** 判断某 deck 是否因离线包而不再"种子耗尽" */
+export function deckHasPackWords(deckId: DeckId): boolean {
+  return firstShard(deckId).length > 0
+}

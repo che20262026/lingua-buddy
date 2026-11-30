@@ -21,11 +21,6 @@ export function DeckPicker() {
 
   return (
     <div className="animate-in space-y-5">
-      <button type="button" onClick={() => app.navigate('wordLab')}
-        className="flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-800">
-        <Icon name="left" size={14} />返回词场首页
-      </button>
-
       <Card>
         <SectionTitle title="挑一个词库" subtitle="7 个分级词库，按分片加载；换库不会丢失已学词进度。"
           right={<Chip tone={quotaFull ? 'sun' : 'mint'}>{quotaFull ? '今日新词已满' : `今日还可学 ${remaining} 个`}</Chip>} />

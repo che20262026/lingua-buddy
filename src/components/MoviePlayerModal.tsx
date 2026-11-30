@@ -15,6 +15,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { MovieEntry } from '../data/expanded/moviesCatalog'
 import { hasOfficialTrailer } from '../data/expanded/moviesCatalog'
 import { Icon } from './ui'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 type PlayerState = 'loading' | 'playing' | 'failed'
 
@@ -22,6 +23,7 @@ type PlayerState = 'loading' | 'playing' | 'failed'
 const IFRAME_TIMEOUT_MS = 3000
 
 export function MoviePlayerModal({ movie, onClose }: { movie: MovieEntry; onClose: () => void }) {
+  useOverlayRegistration('movie-player', true, onClose)
   const titleId = useId()
   const closeRef = useRef<HTMLButtonElement>(null)
   const timerRef = useRef<number | undefined>(undefined)

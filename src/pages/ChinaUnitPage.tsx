@@ -67,11 +67,6 @@ export function ChinaUnitPage() {
 
   return (
     <div className="animate-in space-y-5">
-      <button type="button" onClick={() => app.navigate('chinaTrack', { chinaTrackFilter: unit.track })}
-        className="flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-800">
-        <Icon name="left" size={14} />返回资源库 · 轨道 {unit.track}
-      </button>
-
       {/* 单元头：struggle 必须可见 */}
       <Card testId="china-unit-head">
         <div className="flex items-start gap-3">

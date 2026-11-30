@@ -4,9 +4,9 @@
 
 import type { PersistedData } from '../types'
 import type { AppContextValue } from '../store/useAppStore'
-import { firstShard } from '../data/wordDecks'
+import { firstShard, findWord } from '../data/wordDecks'
 import { getNextWords } from '../services/wordCurator'
-import { initProgress } from './wordScheduler'
+import { advanceProgress, initProgress } from './wordScheduler'
 import { todayKey } from './storage'
 import { uid } from './utils'
 import type { DeckId, WordEntry, WordDailyQuota, WordError, WordSessionDraft } from '../wordLabTypes'
@@ -58,6 +58,47 @@ export async function startWordSession(
     wordSessionDraft: draft,
   }))
   app.navigate('wordSession')
+}
+
+/**
+ * [复习接词场] 起一场「复习」会话：词源来自复习队列 / 到期词，
+ * 与 startWordSession 的关键差异：不检查 S0 新词额度、不扣新词额度。
+ * 单场最多 5 词仍保留（SESSION_SIZE），wordIds 由调用方从复习队列挑好传入。
+ * 已存在的未完成复习草稿直接续用（中途退出再进不重复结算）。
+ */
+export function startReviewSession(
+  app: Pick<AppContextValue, 'data' | 'update' | 'navigate' | 'notify'>,
+  wordIds: string[],
+  returnTo: 'review' = 'review',
+): void {
+  const words = wordIds.map((w) => w.toLowerCase().trim()).filter(Boolean)
+  if (!words.length) {
+    app.notify('复习队列里还没有可用单词，先去词场学几个词吧')
+    return
+  }
+  const existing = app.data.wordSessionDraft
+  if (existing?.mode === 'review'
+    && existing.words.join('|') === words.slice(0, SESSION_SIZE).join('|')) {
+    // 中途退出后续学：沿用原草稿（含已完成的 records），不重新起场、不重复结算
+    app.navigate('wordSession', { mode: 'review', wordIds: existing.words, returnTo })
+    return
+  }
+  const sized = words.slice(0, SESSION_SIZE)
+  const progress = app.data.wordProgress.words
+  const firstEntry = findWord(sized[0])
+  const deckId = (firstEntry?.tags[0] as DeckId) || progress[sized[0]]?.deckId || 'senior_5000'
+  const draft: WordSessionDraft = {
+    deckId,
+    startedAt: Date.now(),
+    words: sized,
+    index: 0,
+    step: 'guess',
+    records: [],
+    mode: 'review',
+    returnTo,
+  }
+  app.update((prev) => ({ ...prev, wordSessionDraft: draft }))
+  app.navigate('wordSession', { mode: 'review', wordIds: sized, returnTo })
 }
 
 /** S2 的 4 选 1 选项：1 个正确释义 + 3 个同库干扰项（确定性伪随机，便于测试） */
@@ -206,6 +247,57 @@ export function finishWordSession(
       wordSessionDraft: null,
     },
     xp,
+  }
+}
+
+/**
+ * [复习接词场] 复习场结算：走统一 SM-2 / 艾宾浩斯阶梯（advanceProgress），
+ * 但**不碰 wordDailyQuota.newWordsLearned**（复习不消耗新词额度，连续 20 词不触发上限）。
+ * 每个词保留原 source / origin / deckId；只补已作答词（records 里有记录的），
+ * 中途退出的未完成词不误判、不重复结算。
+ */
+export function settleReviewSession(
+  prev: PersistedData,
+  draft: WordSessionDraft,
+  errorsToAdd: Array<{ word: string; type: 'guess' | 'spelling'; detail: string }>,
+): { next: PersistedData; settledWords: string[] } {
+  const now = Date.now()
+  const wordsMap = { ...prev.wordProgress.words }
+  const settledWords: string[] = []
+
+  for (const rec of draft.records) {
+    if (!rec || !rec.word) continue
+    const key = rec.word.toLowerCase()
+    const p = wordsMap[key]
+    if (!p) continue // 只复习已入队词；不在队列里的词不新建，绝不产生新词
+    const correct = rec.guessCorrect !== false && rec.spellingPassed
+    wordsMap[key] = advanceProgress(p, correct, now)
+    settledWords.push(key)
+  }
+
+  const newErrors: WordError[] = errorsToAdd.map((e) => ({
+    id: uid('werr'),
+    word: e.word.toLowerCase(),
+    deckId: draft.deckId,
+    type: e.type,
+    detail: e.detail.slice(0, 60),
+    createdAt: now,
+    resolveCount: 0,
+    resolved: false,
+  }))
+  const mergedErrors = [...newErrors, ...prev.wordErrors]
+    .filter((e, idx, arr) => e.resolved
+      || arr.findIndex((x) => x.word === e.word && x.type === e.type && !x.resolved) === idx)
+
+  return {
+    next: {
+      ...prev,
+      wordProgress: { ...prev.wordProgress, words: wordsMap, version: 1 },
+      // 关键：wordDailyQuota 原样透传，一个字节都不改
+      wordErrors: mergedErrors,
+      wordSessionDraft: null,
+    },
+    settledWords,
   }
 }
 

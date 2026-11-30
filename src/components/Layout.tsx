@@ -10,6 +10,9 @@ import { LevelUpBanner } from './LevelUpBanner'
 /** [PWA] 新版本只提示、由用户点「立即更新」才 reload；全局唯一挂载点 */
 import { UpdatePrompt } from './UpdatePrompt'
 import { AppSplash } from './AppSplash'
+/** [全局返回] 非顶级页面左上角统一返回按钮 */
+import { AppBackButton } from './AppBackButton'
+import { isRootView } from '../lib/navigationHistory'
 
 /** [修改点] 追加「文化」「词场」「成长」三项；原有学习/书架/复习/进度/设置顺序与标签不变
  *  [大肥鱼自由对话] 刻意**不**新增底部导航项：底部导航固定 8 项，
@@ -89,9 +92,13 @@ export function Layout({ children }: { children: ReactNode }) {
         {/* 主栏 */}
         <main className="mx-auto w-full min-w-0 max-w-[680px] xl:col-start-2">
           <header className="glass sticky top-0 z-30 mb-4 flex items-center justify-between gap-3 rounded-2xl border border-white/70 px-3 py-2.5 shadow-card">
-            <div className="xl:hidden"><Brand /></div>
-            <div className="hidden xl:block">
-              <p className="font-display text-sm font-bold text-ink">把一段文字，变成一场对话</p>
+            <div className="flex min-w-0 items-center gap-2">
+              {/* [全局返回] 根视图不显示；子页面左上角统一 ←（44px 热区），文案留在右侧不顶掉断言 */}
+              {!isRootView(view) && <AppBackButton />}
+              <div className="xl:hidden"><Brand /></div>
+              <div className="hidden xl:block">
+                <p className="font-display text-sm font-bold text-ink">把一段文字，变成一场对话</p>
+              </div>
             </div>
             <div className="flex items-center gap-1.5">
               <Chip tone="sun"><Icon name="flame" size={13} />{profile.streak} 天</Chip>

@@ -8,6 +8,7 @@
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Icon } from '../ui'
+import { useOverlayRegistration } from '../../hooks/useOverlayRegistration'
 import { cropPixels, dragCrop, INITIAL_CROP, type NormCrop } from '../../lib/cropRect'
 
 export interface CropOverlayProps {
@@ -31,6 +32,7 @@ const HANDLES: Array<{ mode: DragMode; cls: string }> = [
 ]
 
 export function CropOverlay({ source, onConfirm, onRetake, working = false }: CropOverlayProps) {
+  useOverlayRegistration('crop-overlay', true, onRetake)
   const [crop, setCrop] = useState<NormCrop>(INITIAL_CROP)
   const [imageReady, setImageReady] = useState(false)
   const [imageFailed, setImageFailed] = useState(false)

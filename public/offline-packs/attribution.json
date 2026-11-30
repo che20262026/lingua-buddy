@@ -1,0 +1,43 @@
+{
+  "generatedAt": "2026-11-29T14:57:51.949Z",
+  "sources": [
+    {
+      "id": "designfuchen/word-atlas",
+      "name": "Word Atlas contributors (词光)",
+      "url": "https://github.com/designfuchen/word-atlas",
+      "license": "CC BY 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "contentLicenseUrl": "https://github.com/designfuchen/word-atlas/blob/main/CONTENT_LICENSE.md",
+      "modifications": "从 data/word-atlas.json 提取 w/uk/us/senses/ex/syn/cefr/topic；按 CEFR（A1–C2）分组切片，每包 ≤200 词；中文释义取 senses[0].zh，英文释义存 senses[0].defEn；IPA 取英式 uk（去斜杠），美式存 tags；例句取 ex[0] 中英对照；同义词 syn 写入 tags/synonyms。未修改原释义文本，仅做字段映射与切片。",
+      "attribution": "Word Atlas contributors (词光) — CC BY 4.0 — https://github.com/designfuchen/word-atlas"
+    },
+    {
+      "id": "carryword/english-vocabulary",
+      "url": "https://github.com/carryword/english-vocabulary",
+      "license": "MIT",
+      "licenseUrl": "https://github.com/carryword/english-vocabulary/blob/main/LICENSE",
+      "modifications": "测试用例保留：同义词词林 2138 条；仅 --test-source=carryword 时生成，不与主源混包。"
+    },
+    {
+      "id": "lingua-buddy/russianDecks",
+      "url": "local://src/data/wordDecks/russianDecks.ts",
+      "license": "self-authored",
+      "licenseUrl": "",
+      "modifications": "阶段 1 俄语测试包使用项目自写词条（无第三方版权）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。"
+    }
+  ],
+  "excluded": [
+    {
+      "id": "kamronsaparbaev/cefr-dataset",
+      "url": "https://github.com/kamronsaparbaev/cefr-dataset",
+      "license": "license:null（仓库未声明许可）",
+      "reason": "Definition 源自 WordNet 但数据集本身无明确 LICENSE；用户已决定授权不明数据不用于正式项目。仅保留 --test-source=cefr 显式测试入口，不进入默认包。"
+    },
+    {
+      "id": "bivex/aot",
+      "url": "https://github.com/bivex/aot",
+      "license": "LGPL-2.1",
+      "reason": "该仓库为 fork，俄语词表位于 submodule（C++ 二进制 .mrd），Node 无法直接读取；且 LGPL-2.1 非 CC/公版，与项目「只允许 CC 许可或公版数据源」契约冲突，故阶段 1 不纳入。"
+    }
+  ]
+}

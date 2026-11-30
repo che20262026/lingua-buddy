@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useApp, useDerived } from '../store/useAppStore'
-import { promoteReviewItem, SRS_INTERVALS } from '../services/coach'
+import { SRS_INTERVALS } from '../services/coach'
 import { summarizeVoice } from '../services/voiceAssessor'
 import { getIeltsLevel } from '../data/ieltsLevels'
 import { lookupWord, ACHIEVEMENTS } from '../data/mockData'
 /** [新增] 词场复习并入本页：统一调度器输出与既有 reviewQueue 合并展示 */
 import { findWord } from '../data/wordDecks'
-import { advanceProgress, dueWords, wordLabStats } from '../lib/wordScheduler'
+import { startReviewSession } from '../lib/wordLabFlow'
+import { dueWords, wordLabStats } from '../lib/wordScheduler'
 import { speak } from '../lib/speech'
 import { formatDate } from '../lib/utils'
 import type { ReviewItem } from '../types'
@@ -34,30 +35,14 @@ function dueLabel(item: ReviewItem): string {
 }
 
 export function Review() {
-  const { data, update, navigate, notify, params, awardXp } = useApp()
+  const { data, update, navigate, notify, params } = useApp()
   const { dueReviews } = useDerived()
   const [tab, setTab] = useState<Tab>(params.reviewTab ?? 'queue')
   const [flipped, setFlipped] = useState<string[]>([])
-  /** [成长系统] 每 10 次作答算一个复习批次，批次完成才发 XP（每日上限 3 次） */
-  const [batchProgress, setBatchProgress] = useState(0)
+  /** [成长系统] 复习 XP 汇总展示；发放在 WordSession 的 review 场结算统一完成（幂等事件） */
   const reviewXpToday = data.xpLedger.entries
     .filter((e) => e.action === 'review_batch' && e.at.slice(0, 10) === todayKey())
     .reduce((sum, e) => sum + e.amount, 0)
-  const bumpBatch = () => {
-    const n = batchProgress + 1
-    if (n < 10) { setBatchProgress(n); return }
-    setBatchProgress(0)
-    const today = todayKey()
-    const done = data.xpLedger.entries
-      .filter((e) => e.action === 'review_batch' && e.at.slice(0, 10) === today).length
-    const r = awardXp({
-      id: `review:${today}:batch:${done + 1}`,
-      source: 'review', action: 'review_batch', amount: XP_RULES.review_batch,
-    })
-    notify(r.granted
-      ? `复习批次完成！+${r.amount} XP，间隔重复已重新排程 🎉`
-      : '今日 3 次复习批次 XP 已发满，继续复习仍会正常排程 🌱')
-  }
   const { profile } = data
   /** [新增] 统一调度器输出：词场到期词（source='wordlab'）与既有队列在本页合并展示 */
   const wordDue = dueWords(data.wordProgress)
@@ -99,15 +84,19 @@ export function Review() {
   const queue = [...data.reviewQueue].sort((a, b) => a.dueAt - b.dueAt)
   const voiceSummary = summarizeVoice(data.voiceReports, getIeltsLevel(data.settings.ieltsLevel))
 
-  const answer = (item: ReviewItem, remembered: boolean) => {
-    update((prev) => ({
-      ...prev,
-      reviewQueue: prev.reviewQueue.map((q) => q.id === item.id ? promoteReviewItem(q, remembered) : q),
-    }))
-    notify(remembered
-      ? `记住啦！「${item.content}」将在 ${SRS_INTERVALS[Math.min(item.level + 1, SRS_INTERVALS.length - 1)]} 天后回来`
-      : '没问题，这张卡片今天再陪你练一次 🌱')
-    bumpBatch()
+  /**
+   * [复习接词场] 复习统一入口：不再在复习页内联作答，
+   * 所有「记住了 / 再练一次 / 开始复习」都进入 WordSession 的 review 场走完整五步。
+   * 只送能在词场词条里找到的词（短语/错题若不在词库则给提示，不进空白会话）。
+   */
+  const openReviewSession = (words: string[]) => {
+    const valid = words.map((w) => w.toLowerCase().trim())
+      .filter((w) => w && (findWord(w) || data.wordProgress.words[w]))
+    if (!valid.length) {
+      notify('这些卡片还没有对应的词场词条，先在词场学一下，或用输入框手动复习')
+      return
+    }
+    startReviewSession({ data, update, navigate, notify }, valid)
   }
 
   const toggleMastered = (id: string) => {
@@ -119,27 +108,6 @@ export function Review() {
   const removeMistake = (id: string) => {
     update((prev) => ({ ...prev, mistakes: prev.mistakes.filter((m) => m.id !== id) }))
     notify('已从错题本移除')
-  }
-
-  /** [新增] 词场卡片作答：统一调度器只前进/回退一级，答错不清零 */
-  const answerWord = (word: string, correct: boolean) => {
-    update((prev) => {
-      const p = prev.wordProgress.words[word]
-      if (!p) return prev
-      return {
-        ...prev,
-        wordProgress: {
-          ...prev.wordProgress,
-          words: { ...prev.wordProgress.words, [word]: advanceProgress(p, correct) },
-        },
-      }
-    })
-    const p = data.wordProgress.words[word]
-    const ladderDone = p && p.status === 'ladder' && p.ladderStep + 1 >= EBBINGHAUS_STEPS_MS.length
-    notify(correct
-      ? `记住啦！「${word}」${ladderDone ? '已走完学习阶梯，并入 SM-2 队列' : '按艾宾浩斯阶梯排到下一次复习'}`
-      : `没关系，「${word}」只回退一级、不清零，稍后再见一次 🌱`)
-    bumpBatch()
   }
 
   /** 队列卡片只写一份：compact 形态用于置顶焦点区，不渲染作答按钮，避免抢走 tab 内的作答入口 */
@@ -167,9 +135,9 @@ export function Review() {
         </div>
         {!compact && (
           <div className="mt-3 flex gap-2 border-t border-brand-50 pt-3">
-            <button type="button" onClick={() => answer(item, false)} className="btn-ghost flex-1 !py-2 !text-xs">
+            <button type="button" data-testid="review-open-spell" onClick={() => openReviewSession([item.content])} className="btn-ghost flex-1 !py-2 !text-xs">
               <Icon name="refresh" size={14} />再练一次</button>
-            <button type="button" onClick={() => answer(item, true)} className="btn-primary flex-1 !py-2 !text-xs">
+            <button type="button" data-testid="review-open-session" onClick={() => openReviewSession([item.content])} className="btn-primary flex-1 !py-2 !text-xs">
               <Icon name="check" size={14} />记住了</button>
           </div>
         )}
@@ -196,7 +164,7 @@ export function Review() {
         ) : (
           <>
             <div className="space-y-2.5">{queue.slice(0, 2).map((item) => renderQueueCard(item, true))}</div>
-            <button type="button" onClick={() => setTab('queue')}
+            <button type="button" data-testid="review-start-session" onClick={() => openReviewSession([...queue.map((q) => q.content), ...wordDue.map((p) => p.word)])}
               className="btn-primary mt-3 min-h-[48px] w-full !text-sm">
               <Icon name="cards" size={16} />开始复习{queue.length > 2 ? ` · 还有 ${queue.length - 2} 张` : ''}
             </button>
@@ -231,7 +199,7 @@ export function Review() {
         <p className="text-[11px] font-bold text-brand-700">
           今日复习 XP：{reviewXpToday} / {XP_RULES.review_batch * 3} · 每完成 10 次作答算一批（15 XP），每日最多 3 批
         </p>
-        <p className="text-[10px] font-semibold text-muted">本批进度 {batchProgress} / 10</p>
+        <p className="text-[10px] font-semibold text-muted">复习在词场完成后统一结算 XP</p>
       </div>
 
       {/* 到期提醒 */}
@@ -434,9 +402,9 @@ export function Review() {
                         className="text-brand-500 hover:text-brand-700"><Icon name="speaker" size={16} /></button>
                     </div>
                     <div className="mt-3 flex gap-2 border-t border-brand-50 pt-3">
-                      <button type="button" onClick={() => answerWord(p.word, false)} className="btn-ghost flex-1 !py-2 !text-xs">
+                      <button type="button" data-testid="review-word-open-spell" onClick={() => openReviewSession([p.word])} className="btn-ghost flex-1 !py-2 !text-xs">
                         <Icon name="refresh" size={14} />再练一次</button>
-                      <button type="button" onClick={() => answerWord(p.word, true)} className="btn-primary flex-1 !py-2 !text-xs">
+                      <button type="button" data-testid="review-word-open-session" onClick={() => openReviewSession([p.word])} className="btn-primary flex-1 !py-2 !text-xs">
                         <Icon name="check" size={14} />记住了</button>
                     </div>
                   </Card>

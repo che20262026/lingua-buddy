@@ -13,6 +13,7 @@ import {
   type StoredDictPack,
 } from '../../lib/dictionaryDb'
 import { speak, hasVoiceForLang } from '../../lib/speech'
+import { PackedLexicon } from './PackedLexicon'
 import { Chip, Icon } from '../ui'
 import type { Settings } from '../../types'
 
@@ -153,6 +154,9 @@ export function OfflineDict({ lang, settings, notify }: {
           : '当前使用 bundle 内置的轻量词条；点「下载」可持久化到本机。'}
         {' '}朗读遵循全局语言设置（{lang === 'ru' ? 'ru-RU' : 'en-US'}）。
       </p>
+
+      {/* [阶段 3] 离线词库包独立分组：不动上方旧包下载逻辑与断言 */}
+      <PackedLexicon lang={lang} settings={settings} notify={notify} />
     </section>
   )
 }

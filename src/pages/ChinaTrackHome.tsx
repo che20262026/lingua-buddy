@@ -32,11 +32,6 @@ export function ChinaTrackHome() {
 
   return (
     <div className="animate-in space-y-5">
-      <button type="button" onClick={() => app.navigate('home')}
-        className="flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-800">
-        <Icon name="left" size={14} />返回学习页
-      </button>
-
       <section className="animate-in overflow-hidden rounded-[28px] bg-gradient-to-br from-[#3f6d63] via-[#3b7d78] to-[#2c5b74] p-6 text-white shadow-float sm:p-8">
         <Chip tone="slate" className="bg-white/20 text-white">CHINA LEARNER TRACK · 内容层扩展</Chip>
         <h1 className="font-display mt-4 text-[24px] font-black leading-tight sm:text-3xl">

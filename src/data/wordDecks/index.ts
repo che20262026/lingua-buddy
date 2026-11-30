@@ -74,7 +74,7 @@ const SEEDS: Record<DeckId, WordEntry[]> = {
 export type ShardLoader = (deckId: DeckId, shardIndex: number) => Promise<WordEntry[]>
 
 const inMemoryLoader: ShardLoader = async (deckId, shardIndex) => {
-  const shard = SEEDS[deckId] || []
+  const shard = firstShard(deckId)
   const size = DECK_META[deckId].shardSize
   return shard.slice(shardIndex * size, (shardIndex + 1) * size)
 }
@@ -88,9 +88,22 @@ export async function loadShard(deckId: DeckId, shardIndex = 0): Promise<WordEnt
   return shardLoader(deckId, shardIndex)
 }
 
+/**
+ * [阶段 4] 可注入的额外词源（离线词库包）。
+ * 默认空数组 → 旧行为逐字不变；安装离线包词源后，firstShard 与 loadShard 都会合并它，
+ * 因此 getNextWords / lookupInDeck / buildChoices 自动看到离线包词条，
+ * 无需改任何冻结的五步状态机与结算函数。
+ */
+const EXTRA_WORDS = new Map<DeckId, WordEntry[]>()
+export function setDeckExtraWords(deckId: DeckId, words: WordEntry[]): void {
+  EXTRA_WORDS.set(deckId, words)
+}
+export function clearDeckExtraWords(): void { EXTRA_WORDS.clear() }
+export function getDeckExtraWords(deckId: DeckId): WordEntry[] { return EXTRA_WORDS.get(deckId) || [] }
+
 /** 同步取种子第 1 片（UI 首屏用；与 loadShard(…, 0) 结果一致） */
 export function firstShard(deckId: DeckId): WordEntry[] {
-  return [...(SEEDS[deckId] || [])]
+  return [...(SEEDS[deckId] || []), ...getDeckExtraWords(deckId)]
 }
 
 /** 词表内查找（跨全部词库，小写匹配；找不到返回 undefined） */

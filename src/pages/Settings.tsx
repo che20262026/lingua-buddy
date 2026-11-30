@@ -10,6 +10,7 @@ import { Chip, Icon, Modal, Toggle } from '../components/ui'
 import { LanguageSwitcher } from '../components/LanguageSwitcher'
 /** [设置页重构] 系统设置风格分组列表原子：灰底白卡 + 行式图标/开关/箭头 */
 import { SettingsGroup, SettingsInline, SettingsRow } from '../components/SettingsBits'
+import { OfflinePackSettings } from '../components/OfflinePackSettings'
 import { VoiceDiagnostics } from '../components/VoiceDiagnostics'
 /** [China Learner Track] 省份配置在设置页与资源库首页共用同一组件 */
 import { ProvinceConfig } from '../components/ProvinceConfig'
@@ -549,6 +550,9 @@ export function Settings() {
           </>
         )}
       </SettingsGroup>
+
+      {/* [阶段 5] 离线包存储管理 + 许可与来源（CC BY 4.0 署名常驻） */}
+      <OfflinePackSettings notify={notify} />
 
       {/* 数据管理：危险操作单独一组 */}
       <SettingsGroup title="数据管理" danger>

@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { Icon } from './ui'
+import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
 export type LearningLanguage = 'en' | 'ru'
 
@@ -43,6 +44,7 @@ export function LanguageSwitcher({
   const { data, update } = useApp()
   const lang: LearningLanguage = data.settings.wordLanguage ?? 'en'
   const [open, setOpen] = useState(false)
+  useOverlayRegistration('language-switcher', open, () => setOpen(false))
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   // 浮层点击外部 / Esc 关闭；inline 形态没有浮层，跳过监听

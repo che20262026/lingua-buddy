@@ -31,11 +31,6 @@ export function BookDetail() {
 
   return (
     <div className="animate-in space-y-5">
-      <button type="button" onClick={() => navigate('library')}
-        className="flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:underline">
-        <Icon name="left" size={14} />返回书架
-      </button>
-
       <div data-testid="reading-level-note" className="rounded-2xl bg-brand-50/70 px-4 py-3 text-[11px] leading-relaxed text-brand-700">
         当前等级 {annotation.level} · 章节按粒度各自标级（章节卡片上的 CEFR 可能与书籍级不同）· 注释深度：{annotation.label}。
         跳级 / 留级只改筛选偏好，不锁任何章节。

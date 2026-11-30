@@ -11,6 +11,7 @@ import { clearBigText, getBigTextBackend } from '../lib/db'
 import { clearDictionaryData } from '../lib/dictionaryDb'
 /** [查询 Query] 视觉识别缓存（7 天 TTL）随「清空全部数据」一并清除 */
 import { clearVisionCache } from '../lib/visionCache'
+import { clearOfflinePacks } from '../lib/offlinePackDb'
 import { hydrateCulture, hydrateLibrary } from '../lib/bigText'
 import type { LiteraryBook } from '../literaryTypes'
 import type { CultureVideo } from '../cultureTypes'
@@ -35,6 +36,9 @@ import { evaluateAchievements } from '../services/coach'
 /** [China Learner Track] 结构级反馈引擎随设置切换，默认本地 Mock */
 import { configureWritingFeedback, resetWritingFeedbackProvider } from '../services/writingFeedback'
 import type { TrackId } from '../chinaTrackTypes'
+/** [全局返回] 纯 state 机 + history.state 桥接（不引 URL 路由、不新增键） */
+import { enterView } from '../lib/navigationHistory'
+import { useAppBack } from '../hooks/useAppBack'
 
 export interface NavParams {
   analysisId?: string
@@ -51,6 +55,10 @@ export interface NavParams {
   postWatchId?: string
   /** [新增] 词场模块导航参数：复习页默认打开哪个 tab */
   reviewTab?: 'queue' | 'mistakes' | 'words' | 'wordLab'
+  /** [复习接词场] WordSession 模式与词源；mode 缺省 = learn（旧行为不变） */
+  mode?: 'learn' | 'review'
+  wordIds?: string[]
+  returnTo?: 'review'
   /** [China Learner Track] 单元练习页与首页轨道筛选 */
   chinaUnitId?: string
   chinaTrackFilter?: TrackId | 'all'
@@ -62,6 +70,10 @@ export interface AppContextValue {
   view: View
   params: NavParams
   navigate: (view: View, params?: NavParams) => void
+  /** [全局返回] 静默切换 view（不写 history，供 popstate / 返回按钮使用） */
+  applyView: (view: View, params?: NavParams) => void
+  /** [全局返回] 应用内返回按钮 / 系统返回键共用 */
+  goBack: () => void
   toast: string | null
   notify: (message: string) => void
   /** [成长系统] 唯一 XP 发放入口；所有调用点必须传完整 XpEvent（含幂等 ID） */
@@ -171,7 +183,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setData((prev) => recipe(prev))
   }, [])
 
+  /** [全局返回] 静默切换：只改 state，不碰 history（popstate 已由浏览器处理完毕） */
+  const applyView = useCallback((next: View, nextParams: NavParams = {}) => {
+    setView(next)
+    setParams(nextParams)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [])
+
   const navigate = useCallback((next: View, nextParams: NavParams = {}) => {
+    // history 只记录导航意图，URL 恒不变；根 tab 会折叠历史避免返回键堆叠
+    enterView(next, nextParams as unknown as Record<string, unknown>)
     setView(next)
     setParams(nextParams)
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -212,6 +233,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     /** [查询 Query] 独立词典库与视觉缓存一并清空（不新增 localStorage 键） */
     void clearDictionaryData()
     void clearVisionCache()
+    /** [阶段 2] 离线词库包独立库一并清空（元数据/词条/断点记录三表，不新增 localStorage 键） */
+    void clearOfflinePacks()
     setData(structuredClone(DEFAULT_DATA))
     prevRef.current = undefined
     setDraftText('')
@@ -232,9 +255,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     notify('所有学习数据已清空，崭新的旅程开始啦')
   }, [notify])
 
+  /**
+   * [全局返回] 在 store 内装配返回逻辑：hook 拿到最新的 view/params/applyView/notify，
+   * 避免 prop 逐层透传；App 之外任何组件只从 context 取 goBack。
+   */
+  const { back: goBack } = useAppBack({ view, params, applyView, notify })
+
   const value = useMemo<AppContextValue>(() => ({
-    data, update, view, params, navigate, toast, notify, awardXp, resetAll, draftText, setDraftText,
-  }), [data, update, view, params, navigate, toast, notify, awardXp, resetAll, draftText])
+    data, update, view, params, navigate, applyView, goBack, toast, notify, awardXp, resetAll, draftText, setDraftText,
+  }), [data, update, view, params, navigate, applyView, goBack, toast, notify, awardXp, resetAll, draftText])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

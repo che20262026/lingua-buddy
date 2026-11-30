@@ -42,11 +42,6 @@ export function ErrorBook() {
 
   return (
     <div className="animate-in space-y-5">
-      <button type="button" onClick={() => navigate('wordLab')}
-        className="flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-800">
-        <Icon name="left" size={14} />返回词场首页
-      </button>
-
       <Card>
         <SectionTitle title="易错本" subtitle="猜错词义、拼错字母都会自动收进来；连对两次自动销账。"
           right={<Chip tone={pending ? 'coral' : 'mint'}>{pending ? `${pending} 个待攻克` : '全部攻克'}</Chip>} />
