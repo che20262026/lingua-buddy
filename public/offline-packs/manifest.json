@@ -1,29 +1,520 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-11-29T14:57:51.936Z",
+  "generatedAt": "2026-11-30T14:08:49.497Z",
   "maxWordsPerPack": 200,
   "encoding": "JSONL + gzip (one entry per line)",
   "queryIndex": "lemmaNormalized + lang",
+  "stats": {
+    "primary": 7298,
+    "legacyTotal": 479,
+    "legacyFilled": 174,
+    "legacySkipped": 305,
+    "byDeck": {
+      "junior_3500": {
+        "total": 50,
+        "filled": 0,
+        "skipped": 50,
+        "byLevel": {
+          "A2": 32,
+          "A1": 18
+        }
+      },
+      "senior_5000": {
+        "total": 51,
+        "filled": 5,
+        "skipped": 46,
+        "byLevel": {
+          "B1": 47,
+          "A2": 4
+        }
+      },
+      "cet4": {
+        "total": 50,
+        "filled": 7,
+        "skipped": 43,
+        "byLevel": {
+          "B1": 22,
+          "B2": 28
+        }
+      },
+      "cet6": {
+        "total": 51,
+        "filled": 5,
+        "skipped": 46,
+        "byLevel": {
+          "B2": 24,
+          "C1": 25,
+          "B1": 2
+        }
+      },
+      "ielts_55": {
+        "total": 50,
+        "filled": 2,
+        "skipped": 48,
+        "byLevel": {
+          "B1": 44,
+          "B2": 3,
+          "A2": 2,
+          "A1": 1
+        }
+      },
+      "ielts_65": {
+        "total": 50,
+        "filled": 13,
+        "skipped": 37,
+        "byLevel": {
+          "B2": 28,
+          "B1": 20,
+          "C1": 2
+        }
+      },
+      "ielts_75": {
+        "total": 50,
+        "filled": 15,
+        "skipped": 35,
+        "byLevel": {
+          "C1": 46,
+          "B2": 4
+        }
+      },
+      "ru_a1": {
+        "total": 65,
+        "filled": 65,
+        "skipped": 0,
+        "byLevel": {
+          "A1": 65
+        }
+      },
+      "ru_a2": {
+        "total": 62,
+        "filled": 62,
+        "skipped": 0,
+        "byLevel": {
+          "A2": 62
+        }
+      }
+    }
+  },
   "packages": [
     {
-      "id": "en-a1-test",
+      "id": "en-a1-1",
       "lang": "en",
       "level": "A1",
-      "count": 50,
-      "file": "en-a1-test.jsonl.gz",
-      "bytes": 8736,
-      "rawBytes": 29706,
-      "sha256": "263946a0cddef5091db1bc884aefdf8ae9174fec0e72e79046a095702d736aa2"
+      "count": 200,
+      "file": "en-a1-1.jsonl.gz",
+      "bytes": 31267,
+      "rawBytes": 119416,
+      "sha256": "51dbe3a24007cfa081ba8293ce54c84eeb104913d5449369a5590b9942009c5b"
     },
     {
-      "id": "ru-A1-test",
+      "id": "en-a1-2",
+      "lang": "en",
+      "level": "A1",
+      "count": 200,
+      "file": "en-a1-2.jsonl.gz",
+      "bytes": 30975,
+      "rawBytes": 118996,
+      "sha256": "ab39acd0989c540232ee7a44318451738465ddebbcd07d8568e4a68131de8257"
+    },
+    {
+      "id": "en-a1-3",
+      "lang": "en",
+      "level": "A1",
+      "count": 200,
+      "file": "en-a1-3.jsonl.gz",
+      "bytes": 30592,
+      "rawBytes": 117934,
+      "sha256": "191d7f2d9ab60848fdbf67bd41704f09c229ff2915eb2fbaa796f326b7442ace"
+    },
+    {
+      "id": "en-a1-4",
+      "lang": "en",
+      "level": "A1",
+      "count": 185,
+      "file": "en-a1-4.jsonl.gz",
+      "bytes": 28428,
+      "rawBytes": 109370,
+      "sha256": "ccc22df7f3f1b76cd2fb42b20f0b384e1a3f5810cca5b6594a34a5d64d6a770e"
+    },
+    {
+      "id": "en-a2-1",
+      "lang": "en",
+      "level": "A2",
+      "count": 200,
+      "file": "en-a2-1.jsonl.gz",
+      "bytes": 32387,
+      "rawBytes": 121815,
+      "sha256": "ff55b612a8a46e2d46cbcb1cbfbf4f360e5e7dcc851527ccc1015cd5890b8028"
+    },
+    {
+      "id": "en-a2-2",
+      "lang": "en",
+      "level": "A2",
+      "count": 200,
+      "file": "en-a2-2.jsonl.gz",
+      "bytes": 32987,
+      "rawBytes": 122467,
+      "sha256": "1927ed5f83f2f00a9686f29b1ee37312cfc8c3935334fd5f51b74c9ed9314ba4"
+    },
+    {
+      "id": "en-a2-3",
+      "lang": "en",
+      "level": "A2",
+      "count": 200,
+      "file": "en-a2-3.jsonl.gz",
+      "bytes": 32374,
+      "rawBytes": 121279,
+      "sha256": "f26b7bb4586bb06d760d2f8dae00816a9439a81268065b3ed05ed1003ca38f26"
+    },
+    {
+      "id": "en-a2-4",
+      "lang": "en",
+      "level": "A2",
+      "count": 200,
+      "file": "en-a2-4.jsonl.gz",
+      "bytes": 32393,
+      "rawBytes": 121956,
+      "sha256": "8da14cb55d1eb7aac54b74a7de4e3d0c82c0bf1694f2562744d61394ed544f5b"
+    },
+    {
+      "id": "en-a2-5",
+      "lang": "en",
+      "level": "A2",
+      "count": 200,
+      "file": "en-a2-5.jsonl.gz",
+      "bytes": 32239,
+      "rawBytes": 121742,
+      "sha256": "266c386d336a54376db819e85e2587bb95b1bbc16340bbb4fa636f47822a859a"
+    },
+    {
+      "id": "en-a2-6",
+      "lang": "en",
+      "level": "A2",
+      "count": 39,
+      "file": "en-a2-6.jsonl.gz",
+      "bytes": 7157,
+      "rawBytes": 23410,
+      "sha256": "d30f627e0e4b04ee6295c064beac62b617e6f3e4f0afeb25fae6c4522bc3227b"
+    },
+    {
+      "id": "en-b1-1",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-1.jsonl.gz",
+      "bytes": 33032,
+      "rawBytes": 122757,
+      "sha256": "194a0c6599f0fe6768cc4e9fcfaaeceb7caf6a73de797f8a2dce171bac7f99a3"
+    },
+    {
+      "id": "en-b1-2",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-2.jsonl.gz",
+      "bytes": 33434,
+      "rawBytes": 124895,
+      "sha256": "9b9771e6edeca8f9cd9a14caaea2d560a42a373004d36f623544f48bdc35ff42"
+    },
+    {
+      "id": "en-b1-3",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-3.jsonl.gz",
+      "bytes": 33606,
+      "rawBytes": 124552,
+      "sha256": "62f44b1e8940adb4654e8a191a6bc35011a3ecfa9cc6fdad23db88e5db5dc575"
+    },
+    {
+      "id": "en-b1-4",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-4.jsonl.gz",
+      "bytes": 33502,
+      "rawBytes": 124106,
+      "sha256": "059205608fd2a8e642030a61f443b312a029c906da0aaafa1d6be516e17cfb13"
+    },
+    {
+      "id": "en-b1-5",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-5.jsonl.gz",
+      "bytes": 33758,
+      "rawBytes": 124080,
+      "sha256": "3bcab9f9bc5b942ef73993fe8de861fbbfd518e4bbcb09346686b25df95b045b"
+    },
+    {
+      "id": "en-b1-6",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-6.jsonl.gz",
+      "bytes": 33279,
+      "rawBytes": 124027,
+      "sha256": "9c1320c19834597e889c783db4f8382c5238aa1746074ab9a9d8d798d4fa30ad"
+    },
+    {
+      "id": "en-b1-7",
+      "lang": "en",
+      "level": "B1",
+      "count": 200,
+      "file": "en-b1-7.jsonl.gz",
+      "bytes": 33460,
+      "rawBytes": 123535,
+      "sha256": "3ef00d36e49cfd6b5fc95039814efbafa8d1691ced157c6044d7427559ca682c"
+    },
+    {
+      "id": "en-b1-8",
+      "lang": "en",
+      "level": "B1",
+      "count": 75,
+      "file": "en-b1-8.jsonl.gz",
+      "bytes": 13475,
+      "rawBytes": 45963,
+      "sha256": "53ba0ea1756ee36ce8d39d2a20def1ef0f8f5cda125ef12a49eea07cefd797ed"
+    },
+    {
+      "id": "en-b2-1",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-1.jsonl.gz",
+      "bytes": 34285,
+      "rawBytes": 126642,
+      "sha256": "90b10377b893d2fe904033f75e99dac25a002526dd378c44872818469a47a489"
+    },
+    {
+      "id": "en-b2-2",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-2.jsonl.gz",
+      "bytes": 34558,
+      "rawBytes": 126744,
+      "sha256": "0f4098e6bcef6f8787ed526ca6276fdefe3b1dc6c36dfcba3ddb04490994f45f"
+    },
+    {
+      "id": "en-b2-3",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-3.jsonl.gz",
+      "bytes": 34551,
+      "rawBytes": 128857,
+      "sha256": "72ac548ca6ae43cb17cce05ea8239c504612ffd78439ebfe9f36f9472a143825"
+    },
+    {
+      "id": "en-b2-4",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-4.jsonl.gz",
+      "bytes": 34694,
+      "rawBytes": 127147,
+      "sha256": "f84dafbc7361184a23b3b9c6b5cc9e8300511ba9026e4dc4cd512ffc0f0400fb"
+    },
+    {
+      "id": "en-b2-5",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-5.jsonl.gz",
+      "bytes": 34725,
+      "rawBytes": 125802,
+      "sha256": "d64e7d5abb19ab866b639aff879adface2001cc50d5869a1555d28205162ccaf"
+    },
+    {
+      "id": "en-b2-6",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-6.jsonl.gz",
+      "bytes": 34561,
+      "rawBytes": 127195,
+      "sha256": "b2f6f8210bc521a515889cda7a49196403f412c6a3c5321001ea505dcf7c47e4"
+    },
+    {
+      "id": "en-b2-7",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-7.jsonl.gz",
+      "bytes": 34716,
+      "rawBytes": 127148,
+      "sha256": "fc82ec725c606e2243acc7726170eff2504843af0863d8c526cdf00ac6e4d2b1"
+    },
+    {
+      "id": "en-b2-8",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-8.jsonl.gz",
+      "bytes": 34523,
+      "rawBytes": 126247,
+      "sha256": "d23c83c6dda45d5d78f2cc1ea11a57640848cc43caa1e804484c30bd22b708ba"
+    },
+    {
+      "id": "en-b2-9",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-9.jsonl.gz",
+      "bytes": 34635,
+      "rawBytes": 125945,
+      "sha256": "135f35aa8dbedf9554d44fbe9a356a325df9ec1c745088ab7913669f8deb47e1"
+    },
+    {
+      "id": "en-b2-10",
+      "lang": "en",
+      "level": "B2",
+      "count": 200,
+      "file": "en-b2-10.jsonl.gz",
+      "bytes": 34371,
+      "rawBytes": 126367,
+      "sha256": "ead115934514b5b0f42f86f3244fb768e10cf6553bfac66d3ffc6e2ffc6dcd19"
+    },
+    {
+      "id": "en-b2-11",
+      "lang": "en",
+      "level": "B2",
+      "count": 145,
+      "file": "en-b2-11.jsonl.gz",
+      "bytes": 25709,
+      "rawBytes": 91546,
+      "sha256": "e538396993c62a5f5de597a6cac78d3df3bfddc8b89fd9ab912af52ff3f5cb54"
+    },
+    {
+      "id": "en-c1-1",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-1.jsonl.gz",
+      "bytes": 35967,
+      "rawBytes": 129218,
+      "sha256": "e8ef741b0eece7ab03e8a0640a05a1b2ca6c12ce7ff3dc3ed3ceb5cb85d46b66"
+    },
+    {
+      "id": "en-c1-2",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-2.jsonl.gz",
+      "bytes": 35715,
+      "rawBytes": 130867,
+      "sha256": "7e00282fe0cf054718a4d89e2bf6a1462554036d545600683ff84a24dbc2f45e"
+    },
+    {
+      "id": "en-c1-3",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-3.jsonl.gz",
+      "bytes": 36135,
+      "rawBytes": 130338,
+      "sha256": "f26f941d0b8d4f65f8285020faf7a53f808e3f400264d91af5881030c05e9263"
+    },
+    {
+      "id": "en-c1-4",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-4.jsonl.gz",
+      "bytes": 36545,
+      "rawBytes": 130304,
+      "sha256": "a31d67f87c9f176cafde98ee27f9d628762e4e4c8affa8b3d6d61b10697450ee"
+    },
+    {
+      "id": "en-c1-5",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-5.jsonl.gz",
+      "bytes": 36125,
+      "rawBytes": 128802,
+      "sha256": "e90ccab674d55b4bd24fd59d0aaad1339d82b6bee20003cc44fff9d00b7dbc32"
+    },
+    {
+      "id": "en-c1-6",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-6.jsonl.gz",
+      "bytes": 36459,
+      "rawBytes": 130258,
+      "sha256": "a6a10e3c1469e044d048c6c9863ff82182fa0a83a3e4f9456658fdfd4e39fe8e"
+    },
+    {
+      "id": "en-c1-7",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-7.jsonl.gz",
+      "bytes": 36320,
+      "rawBytes": 129519,
+      "sha256": "8e90ad467fe75ec629760853fce50d96d007d4c043c87881ca89372329f70721"
+    },
+    {
+      "id": "en-c1-8",
+      "lang": "en",
+      "level": "C1",
+      "count": 200,
+      "file": "en-c1-8.jsonl.gz",
+      "bytes": 35989,
+      "rawBytes": 129055,
+      "sha256": "be317e347cf8cd70b75eef93b5b9841864387a601788bd63575a0ceca1b3da34"
+    },
+    {
+      "id": "en-c1-9",
+      "lang": "en",
+      "level": "C1",
+      "count": 27,
+      "file": "en-c1-9.jsonl.gz",
+      "bytes": 5579,
+      "rawBytes": 16965,
+      "sha256": "1227bca2aa95249118a4a686d6681bd9424475b1026f3c4dc5cbd8ae1a8929ad"
+    },
+    {
+      "id": "en-c2-1",
+      "lang": "en",
+      "level": "C2",
+      "count": 200,
+      "file": "en-c2-1.jsonl.gz",
+      "bytes": 37553,
+      "rawBytes": 131770,
+      "sha256": "a364a83a69b24d39352fbb381000c421b2738485e4085296e74bb6b27562b866"
+    },
+    {
+      "id": "en-c2-2",
+      "lang": "en",
+      "level": "C2",
+      "count": 74,
+      "file": "en-c2-2.jsonl.gz",
+      "bytes": 14560,
+      "rawBytes": 48178,
+      "sha256": "e9fc834eb2c39e2bcfef5a27e56a8dd717aa094fc72d5f6e4abac39bd1d2176c"
+    },
+    {
+      "id": "ru-a1",
       "lang": "ru",
       "level": "A1",
-      "count": 50,
-      "file": "ru-A1-test.jsonl.gz",
-      "bytes": 2324,
-      "rawBytes": 17711,
-      "sha256": "c7c25a4775ec030b772e91a33a5fc82c38941b3e501fd739862427a0dce85693"
+      "count": 65,
+      "file": "ru-a1.jsonl.gz",
+      "bytes": 4116,
+      "rawBytes": 27192,
+      "sha256": "367c07ec19085dc4b2f58b6f1ac273e312be3e952d223d761f72d59fdc9181ed"
+    },
+    {
+      "id": "ru-a2",
+      "lang": "ru",
+      "level": "A2",
+      "count": 62,
+      "file": "ru-a2.jsonl.gz",
+      "bytes": 4347,
+      "rawBytes": 27366,
+      "sha256": "db9dbb31af21f90f9b87eebca9efbc7d7969f35a20dbd58b2b0c26e70ad287d4"
     }
   ]
 }

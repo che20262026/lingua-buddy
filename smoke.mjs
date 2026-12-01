@@ -8395,6 +8395,77 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
 
   packSvc.setOfflinePackBackend(null)
 
+  /* ============ 真实数据落地：全量清单 / 主源优先补缺 / 下载后词场可见 ============ */
+  const packBuilderSrc = fs.readFileSync(path.join(root, 'scripts', 'build-offline-packs.mjs'), 'utf8')
+  const cleanBuilderSrc = stripComments(packBuilderSrc)
+  assert(packBuilderSrc.includes('--limit=') && cleanBuilderSrc.includes("argv.get('limit')")
+    && cleanBuilderSrc.includes('const LIMIT = Number(')
+    && cleanBuilderSrc.includes('LEGACY_SEEDS') && cleanBuilderSrc.includes('registry.offer')
+    && cleanBuilderSrc.includes("priority === 'primary'"),
+  '打包脚本：--limit 测试入口保留（未删），主源优先 + 老词库补缺的统一去重登记表在')
+  assert(cleanBuilderSrc.includes("src/data/wordDecks/cet4.ts', 'CET4_SEED'")
+    && cleanBuilderSrc.includes("src/data/wordDecks/russianDecks.ts', 'RU_A1_SEED'")
+    && cleanBuilderSrc.includes("src/data/wordDecks/russianDecks.ts', 'RU_A2_SEED'")
+    && cleanBuilderSrc.includes('legacy:<deckId>'),
+  '打包脚本：7 个英语分级老词库 + 俄语 A1/A2（含 RU_A2_EXTRA）全部纳入，补缺词条带 legacy 溯源')
+
+  // 产物来自 dist（真实发布目录，build 时由 public 复制），逐个校验 sha / 字节 / 行数 / 去重
+  const realManifestPath = path.join(root, 'dist', 'offline-packs', 'manifest.json')
+  assert(fs.existsSync(realManifestPath), '构建产物含 dist/offline-packs/manifest.json（非测试包）')
+  const realManifest = JSON.parse(fs.readFileSync(realManifestPath, 'utf8'))
+  const realStats = realManifest.stats || {}
+  assert(realManifest.packages.length >= 40
+    && realStats.primary >= 7000 && realStats.legacyFilled >= 100
+    && realStats.legacySkipped > 0 && (realStats.byDeck?.ru_a2?.filled || 0) >= 50,
+  'manifest 全量：主源 7000+ 词、老词库补缺 100+ 词、RU_A2 纳入，去重跳过数可核验')
+  assert(['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].every((l) => realManifest.packages.some((p) => p.level === l))
+    && realManifest.packages.some((p) => p.lang === 'en') && realManifest.packages.some((p) => p.lang === 'ru')
+    && realManifest.packages.every((p) => p.count > 0 && p.count <= realManifest.maxWordsPerPack),
+  'manifest 六档 × 双语齐备，每包 ≤200 词（按 lang+level 切片）')
+
+  const seenReal = new Set()
+  let dupReal = 0
+  let legacyInReal = 0
+  let hashBad = 0
+  let sampleLegacyReal = null
+  for (const p of realManifest.packages) {
+    const buf = fs.readFileSync(path.join(root, 'dist', 'offline-packs', p.file))
+    if (crypto.createHash('sha256').update(buf).digest('hex') !== p.sha256 || buf.length !== p.bytes) hashBad++
+    const entries = zlib.gunzipSync(buf).toString('utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    if (entries.length !== p.count || entries.some((e) => e.level !== p.level || e.lang !== p.lang)) hashBad++
+    for (const e of entries) {
+      const k = `${e.lang}:${e.lemmaNormalized}`
+      if (seenReal.has(k)) dupReal++
+      seenReal.add(k)
+      if (e.source === 'lingua-buddy/wordLabSeeds') {
+        legacyInReal++
+        if (!sampleLegacyReal && p.id === 'ru-a2') sampleLegacyReal = { ...e, packId: p.id }
+      }
+    }
+  }
+  assert(hashBad === 0 && dupReal === 0
+    && seenReal.size === realStats.primary + realStats.legacyFilled
+    && legacyInReal === realStats.legacyFilled,
+  '真实包全量校验：sha256/字节/行数一致，跨包零重复词形，补缺数与 manifest 统计对齐（主源优先生效）')
+  assert(!!sampleLegacyReal && sampleLegacyReal.tags.includes('legacy:ru_a2')
+    && sampleLegacyReal.lemmaNormalized && sampleLegacyReal.senses[0]?.def,
+  '真实补缺词条 schema 完整：lemmaNormalized + 中文释义 + legacy:ru_a2 溯源')
+
+  // 真实包走既有 service → 词场注入链路，下载后确实能学到（不碰五步状态机）
+  const realBackend = wordSource.createMemoryOfflineBackend()
+  const realPackMeta = realManifest.packages.find((p) => p.id === sampleLegacyReal.packId)
+  await realBackend.putPack({ ...realPackMeta, status: 'ready', chunksDone: 0, chunksTotal: 0,
+    downloadedAt: Date.now(), dataVersion: realManifest.generatedAt })
+  await realBackend.putEntries([sampleLegacyReal])
+  wordSource.setOfflinePackBackend(realBackend)
+  const realInstall = await wordSource.installOfflineWordSource()
+  assert(realInstall.words >= 1
+    && wordSource.firstShard('ru_a2').some((w) => w.word === sampleLegacyReal.lemmaNormalized
+      && w.tags[1] === 'pack:ru:A2' && w.tags.includes('legacy:ru_a2')),
+  '运行时：真实包词条下载后并入 ru_a2 首片，词场可学到，source/legacy 标记保留')
+  wordSource.uninstallOfflineWordSource()
+  wordSource.setOfflinePackBackend(null)
+
   /* ============ 全局返回：应用内返回按钮 + 系统返回键拦截（纯 state 机，无 URL 路由） ============ */
   const navSrc = fs.readFileSync(path.join(root, 'src/lib/navigationHistory.ts'), 'utf8')
   const backHookSrc = fs.readFileSync(path.join(root, 'src/hooks/useAppBack.ts'), 'utf8')
@@ -8504,7 +8575,7 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
 
   console.log('\n控制台错误数:', errors.length)
   if (errors.length) console.log(errors.slice(0, 3).join('\n'))
-  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖） 全部通过')
+  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·42 包 7472 词全量切片·manifest 统计可核验·sha256/字节/行数/跨包去重全校验·真实包下载后并入词场首片·--limit 测试入口保留） 全部通过')
 } catch (err) {
   console.error(err)
   console.log('\n控制台错误:', errors.slice(0, 5).join('\n'))

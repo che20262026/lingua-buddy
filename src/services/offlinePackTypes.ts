@@ -15,6 +15,20 @@ export interface PackManifestItem {
   sha256: string
 }
 
+/** manifest.json 里的构建统计（主源优先 + 老词库补缺的可核验数字） */
+export interface PackBuildStats {
+  primary: number
+  legacyTotal: number
+  legacyFilled: number
+  legacySkipped: number
+  byDeck?: Record<string, {
+    total: number
+    filled: number
+    skipped: number
+    byLevel: Record<string, number>
+  }>
+}
+
 /** manifest.json 根结构 */
 export interface PackManifest {
   manifestVersion: number
@@ -22,6 +36,8 @@ export interface PackManifest {
   maxWordsPerPack: number
   encoding: string
   queryIndex: string
+  /** 可选：旧 manifest 无此字段，读取方必须容忍缺失 */
+  stats?: PackBuildStats
   packages: PackManifestItem[]
 }
 

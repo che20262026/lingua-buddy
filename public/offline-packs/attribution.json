@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T14:57:51.949Z",
+  "generatedAt": "2026-11-30T14:08:49.505Z",
   "sources": [
     {
       "id": "designfuchen/word-atlas",
@@ -8,8 +8,16 @@
       "license": "CC BY 4.0",
       "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
       "contentLicenseUrl": "https://github.com/designfuchen/word-atlas/blob/main/CONTENT_LICENSE.md",
-      "modifications": "从 data/word-atlas.json 提取 w/uk/us/senses/ex/syn/cefr/topic；按 CEFR（A1–C2）分组切片，每包 ≤200 词；中文释义取 senses[0].zh，英文释义存 senses[0].defEn；IPA 取英式 uk（去斜杠），美式存 tags；例句取 ex[0] 中英对照；同义词 syn 写入 tags/synonyms。未修改原释义文本，仅做字段映射与切片。",
+      "modifications": "从 data/word-atlas.json 提取 w/uk/us/senses/ex/syn/cefr/topic；按 CEFR（A1–C2）分组切片，每包 ≤200 词；中文释义取 senses[0].zh，英文释义存 senses[0].defEn；IPA 取英式 uk（去斜杠），美式存 tags；例句取 ex[0] 中英对照；同义词 syn 写入 tags/synonyms。作为主源优先入表：同一 lang+lemmaNormalized 只保留主源版本，老词库仅在缺词时补入。未修改原释义文本，仅做字段映射与切片。",
       "attribution": "Word Atlas contributors (词光) — CC BY 4.0 — https://github.com/designfuchen/word-atlas"
+    },
+    {
+      "id": "lingua-buddy/wordLabSeeds",
+      "name": "LinguaBuddy 老词库（项目自写）",
+      "url": "local://src/data/wordDecks/",
+      "license": "self-authored",
+      "licenseUrl": "",
+      "modifications": "补缺源：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 174 条，跳过 305 条。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。"
     },
     {
       "id": "carryword/english-vocabulary",
@@ -23,7 +31,7 @@
       "url": "local://src/data/wordDecks/russianDecks.ts",
       "license": "self-authored",
       "licenseUrl": "",
-      "modifications": "阶段 1 俄语测试包使用项目自写词条（无第三方版权）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。"
+      "modifications": "俄语词条来自项目自写 RU_A1_SEED / RU_A2_SEED（含 EXTRA）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。"
     }
   ],
   "excluded": [

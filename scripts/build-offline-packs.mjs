@@ -1,22 +1,26 @@
 #!/usr/bin/env node
 /**
- * [阶段 1] 离线词库包数据管道
+ * [阶段 1 + 真实数据落地] 离线词库包数据管道
  * ------------------------------------------------------------------
- * 读取 GitHub 原始词库 → 清洗为统一 schema → 按 ≤200 词切片 →
+ * 读取 GitHub 原始词库 + 项目内老词库 → 统一 schema → 按 ≤200 词切片 →
  * 生成 .jsonl.gz + manifest.json（SHA-256/大小/词数）+ attribution.json。
  *
  * 用法：
- *   node scripts/build-offline-packs.mjs --limit=50        # 每级极小测试包
+ *   node scripts/build-offline-packs.mjs --limit=50        # 每级极小测试包（测试入口保留，永不删除）
  *   node scripts/build-offline-packs.mjs --level=A1        # 只生成 A1 全量
- *   node scripts/build-offline-packs.mjs                   # 主源全量 A1–C2 切片
+ *   node scripts/build-offline-packs.mjs                   # 全量：word-atlas 优先 + 老词库补缺
+ *   node scripts/build-offline-packs.mjs --test-source=cefr|carryword   # 旧测试源，独立包不混正式包
  *
  * 主源：designfuchen/word-atlas（词光，data/word-atlas.json，CC BY 4.0，7298 雅思词含中英释义/IPA/例句）
+ * 补缺源：项目自写老词库 7 个 CEFR/雅思分级词库（302 词）+ 俄语 A1/A2（127 词，含 RU_A2_EXTRA）。
+ *         去重键 `${lang}:${lemmaNormalized}`，主源先入；老词库只在主源没有该词形时补一条。
+ *         补缺词条的 tags 带 legacy:<deckId>，source/license 如实写项目自写，不冒充 CC BY 4.0。
  * 旧源保留为显式测试源：kamronsaparbaev/cefr-dataset（授权不明，--test-source=cefr）、carryword（MIT）
- * 俄语：阶段 1 仍用项目自写 russianDecks（bivex/aot 的 LGPL 与二进制形态库问题见 attribution）
+ * 未纳入：china_track 两个「场景表达」词包（内容是整句口语，不是单词，进五步拼写闭环会失真）。
  *
  * 统一 schema（每条一行 JSONL）：
  * { id, lemma, lemmaNormalized, lang, pos, ipaOrStress,
- *   senses:[{def, examples}], level, freq, tags, media?, source, license }
+ *   senses:[{def, defEn, examples}], level, freq, tags, media?, source, license }
  *
  * 合规：只读取明确许可的开源源；不抓商业词典；来源与许可写入 attribution.json。
  * 注意：本脚本只产出静态资源到 public/offline-packs/，不进 JS chunk、不进 PWA precache。
@@ -47,6 +51,7 @@ const CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 const pad = (n) => String(n).padStart(6, '0')
+const norm = (s) => String(s || '').normalize('NFC').toLowerCase().trim()
 
 function chunk(list, size) {
   const out = []
@@ -96,19 +101,40 @@ function parseCsvLine(line) {
   return out
 }
 
-/** 用 esbuild 把项目内 TS 词库打成临时 cjs 后读取（与 smoke.mjs 同一模式） */
-async function loadLocalTs(relPath, exportName) {
+/** 用 esbuild 把项目内 TS 词库打成临时 cjs 后读取整个模块（与 smoke.mjs 同一模式） */
+async function loadLocalTs(relPath) {
   const esbuild = require(path.join(ROOT, 'node_modules', 'esbuild'))
-  const outfile = path.join(tmpdir(), `__lb_pack_${Date.now()}.cjs`)
+  const outfile = path.join(tmpdir(), `__lb_pack_${Date.now()}_${Math.random().toString(36).slice(2)}.cjs`)
   await esbuild.build({
     entryPoints: [path.join(ROOT, relPath)],
     bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent',
   })
-  const mod = require(outfile)
-  return mod[exportName]
+  return require(outfile)
 }
 
-/* ---------------- 源适配器：英语（carryword/english-vocabulary, MIT） ---------------- */
+/* ---------------- 去重登记表：主源优先，老词库只补缺 ---------------- */
+
+function makeRegistry() {
+  /** Map<`${lang}:${lemmaNormalized}`, { level, entry, priority }> */
+  const seen = new Map()
+  return {
+    seen,
+    /**
+     * @returns 'primary' | 'filled' | 'skipped'
+     *   primary 先入；同键的老词库条目直接 skipped；老词库独有词形才 filled。
+     */
+    offer(entry, priority) {
+      const key = `${entry.lang}:${norm(entry.lemmaNormalized || entry.lemma)}`
+      if (!key || key === ':') return 'skipped'
+      if (seen.has(key)) return 'skipped'
+      seen.set(key, { level: entry.level, entry, priority })
+      return priority === 'primary' ? 'primary' : 'filled'
+    },
+    values() { return seen.values() },
+  }
+}
+
+/* ---------------- 源适配器：英语（carryword/english-vocabulary, MIT，仅测试源） ---------------- */
 // 真实结构：{ word, sense, pos, definition, level:1|2|3, synonyms[], verified, note }
 // level 1/2/3 = beginner/intermediate/advanced → 近似映射 A1/B1/C1（非严格 CEFR，需在署名中说明）
 
@@ -117,10 +143,9 @@ function mapEnglish(e, idx) {
   return {
     id: `en-${pad(idx)}`,
     lemma: e.word,
-    lemmaNormalized: String(e.word).toLowerCase().trim(),
+    lemmaNormalized: norm(e.word),
     lang: 'en',
     pos: e.pos || '',
-    // 源数据无 IPA：留空，由阶段 2 的可选 media/TTS 兜底
     ipaOrStress: '',
     senses: [{ def: e.definition || '', examples: [] }],
     level: levelMap[e.level] || 'B1',
@@ -131,19 +156,16 @@ function mapEnglish(e, idx) {
   }
 }
 
-/* ---------------- 源适配器：英语主源（cefr-dataset, WordNet 释义） ---------------- */
+/* ---------------- 源适配器：英语测试源（cefr-dataset，授权不明，仅 --test-source=cefr） ---------------- */
 // CSV: Word, CEFR, Definition, Synonyms（引号包裹、逗号分隔）
-// - 释义直接取 Definition 字段（WordNet 来源，需在 attribution 保留署名）
-// - 同义词拆进 tags 与 synonyms 字段（统一 schema 用 tags，另加 synonyms 便于检索）
 
 function mapCefr(row, idx, level) {
   const synonyms = (row[3] || '').split(',').map((s) => s.trim()).filter(Boolean)
   return {
     id: `en-${level.toLowerCase()}-${pad(idx)}`,
     lemma: row[0],
-    lemmaNormalized: String(row[0]).toLowerCase().trim(),
+    lemmaNormalized: norm(row[0]),
     lang: 'en',
-    // CSV 无词性/音标字段：留空，由阶段 2 的 TTS / media 兜底
     pos: '',
     ipaOrStress: '',
     senses: [{ def: row[2] || '', examples: [] }],
@@ -169,9 +191,9 @@ function mapWordAtlas(e, idx) {
   const level = String(e.cefr || 'B1').toUpperCase()
   const synonyms = [...(e.syn || [])].slice(0, 5)
   return {
-    id: `en-${level.toLowerCase()}-${pad(idx)}`,
+    id: `en-atlas-${pad(idx)}`,
     lemma: e.w,
-    lemmaNormalized: String(e.w).toLowerCase().trim(),
+    lemmaNormalized: norm(e.w),
     lang: 'en',
     pos: sense.pos || '',
     ipaOrStress: String(e.uk || e.us || '').replace(/^\/|\/$/g, ''),
@@ -191,29 +213,49 @@ function mapWordAtlas(e, idx) {
   }
 }
 
-/* ---------------- 源适配器：俄语（阶段 1 降级方案） ---------------- */
-// ⚠️ bivex/aot 为 LGPL-2.1 的 fork，词表在 submodule（C++ 二进制 .mrd），
-//    无法用 Node 直接读取，且 LGPL 非 CC/公版，与项目契约冲突。
-//    阶段 1 测试包改用项目内【自写】俄语词条（russianDecks，无第三方协议问题），
-//    并在 attribution.json 的 excluded 中如实记录排除原因。
-//    后续若用户提供可读取的 CC/公版俄语词源，只需替换本适配器。
+/* ---------------- 源适配器：项目自写老词库（补缺源） ---------------- */
+// WordEntry 已带 cefr（英语）/ level（俄语），直接保留，绝不按 deck 猜测等级。
+// - 英语 7 库：junior_3500 / senior_5000 / cet4 / cet6 / ielts_55 / ielts_65 / ielts_75
+// - 俄语 2 库：ru_a1 / ru_a2（RU_A1_SEED 与 RU_A2_SEED 都已含 *_EXTRA，共 127 词）
+// - china_track 两包是整句口语表达（如 "Sorry, could you repeat that?"），不是单词，
+//   不纳入词库包；否则 WordSession 的拼写判题与词形归一都会失真。
 
-function mapRussian(w, idx) {
+function mapLegacySeed(w, idx, deckId, lang) {
+  const level = String(lang === 'ru' ? (w.level || w.cefr || 'A1') : (w.cefr || 'B1')).toUpperCase()
   return {
-    id: `ru-${pad(idx)}`,
+    id: `legacy-${lang}-${pad(idx)}`,
     lemma: w.word,
-    lemmaNormalized: String(w.word).toLowerCase().trim(),
-    lang: 'ru',
+    lemmaNormalized: norm(w.word),
+    lang,
     pos: w.pos || '',
-    ipaOrStress: w.wordAccented || '',
-    senses: [{ def: w.meaningZh || '', examples: (w.examples || []).slice(0, 1) }],
-    level: w.level || 'A1',
+    ipaOrStress: String(lang === 'ru' ? (w.wordAccented || w.phonetic || '') : (w.phonetic || ''))
+      .replace(/^\/|\/$/g, ''),
+    senses: [{
+      def: w.meaningZh || '',
+      defEn: w.meaningEn || '',
+      examples: (w.examples || []).slice(0, 2),
+    }],
+    level,
     freq: 0,
-    tags: [...(w.tags || []), 'project-self-authored'],
-    source: 'lingua-buddy/russianDecks',
+    tags: ['legacy-fill', `legacy:${deckId}`],
+    tip: w.pronunciationTip || '',
+    source: 'lingua-buddy/wordLabSeeds',
     license: 'self-authored',
   }
 }
+
+/** 老词库定义：[相对路径, 导出名, deckId, 语言]，分级直接取词条自身的 cefr/level */
+const LEGACY_SEEDS = [
+  ['src/data/wordDecks/junior3500.ts', 'JUNIOR_3500_SEED', 'junior_3500', 'en'],
+  ['src/data/wordDecks/senior5000.ts', 'SENIOR_5000_SEED', 'senior_5000', 'en'],
+  ['src/data/wordDecks/cet4.ts', 'CET4_SEED', 'cet4', 'en'],
+  ['src/data/wordDecks/cet6.ts', 'CET6_SEED', 'cet6', 'en'],
+  ['src/data/wordDecks/ielts55.ts', 'IELTS55_SEED', 'ielts_55', 'en'],
+  ['src/data/wordDecks/ielts65.ts', 'IELTS65_SEED', 'ielts_65', 'en'],
+  ['src/data/wordDecks/ielts75.ts', 'IELTS75_SEED', 'ielts_75', 'en'],
+  ['src/data/wordDecks/russianDecks.ts', 'RU_A1_SEED', 'ru_a1', 'ru'],
+  ['src/data/wordDecks/russianDecks.ts', 'RU_A2_SEED', 'ru_a2', 'ru'],
+]
 
 /* ---------------- 打包输出 ---------------- */
 
@@ -235,38 +277,78 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true })
   const packages = []
   const notes = []
+  const registry = makeRegistry()
+  const stats = { primary: 0, legacyTotal: 0, legacyFilled: 0, legacySkipped: 0 }
+  const sourceStats = {}
 
-  // ---- 英语主源：word-atlas 词光（CC BY 4.0，按 CEFR 等级切片） ----
+  // ---- 1. 英语主源：word-atlas 词光（CC BY 4.0，按 CEFR 分组，先入登记表） ----
   try {
     const json = await fetchGithubBlobJson('designfuchen/word-atlas', 'data/word-atlas.json', 'main')
     const arr = JSON.parse(json)
     if (!Array.isArray(arr)) throw new Error('word-atlas.json 非数组')
-
-    const byLevel = Object.fromEntries(CEFR_LEVELS.map((l) => [l, []]))
     for (const e of arr) {
       const level = String(e.cefr || '').toUpperCase()
-      if (byLevel[level]) byLevel[level].push(e)
+      if (!CEFR_LEVELS.includes(level)) continue
+      const result = registry.offer(mapWordAtlas(e, stats.primary), 'primary')
+      if (result === 'primary') stats.primary++
     }
-
-    const levels = ONLY_LEVEL ? [ONLY_LEVEL] : CEFR_LEVELS
-    for (const level of levels) {
-      const all = byLevel[level]
-      const picked = LIMIT ? all.slice(0, LIMIT) : all
-      if (!picked.length) continue
-      for (const [i, batch] of chunk(picked, MAX_PER_PACK).entries()) {
-        const part = picked.length > MAX_PER_PACK ? `-${i + 1}` : ''
-        const test = LIMIT ? '-test' : ''
-        const id = `en-${level.toLowerCase()}${part}${test}`
-        packages.push(await emitPack(id, 'en', level, batch.map((e, k) => mapWordAtlas(e, i * MAX_PER_PACK + k))))
-      }
-      notes.push(`word-atlas ${level}：${all.length} 条 → ${picked.length} 条 → ${chunk(picked, MAX_PER_PACK).length} 包${LIMIT ? '（测试截断）' : ''}`)
-    }
+    notes.push(`word-atlas 主源：${arr.length} 条 → 入表 ${stats.primary} 条（CC BY 4.0，优先保留）`)
   } catch (err) {
     console.error('[offline-packs] 英语主源失败：', err.message)
     process.exitCode = 1
   }
 
-  // ---- 旧 CEFR 数据源（仅显式 --test-source=cefr，授权不明，不用于正式包） ----
+  // ---- 2. 项目自写老词库：只补主源没有的词形；分级保留词条自带 cefr/level ----
+  try {
+    for (const [relPath, exportName, deckId, lang] of LEGACY_SEEDS) {
+      const mod = await loadLocalTs(relPath)
+      const seeds = mod[exportName]
+      if (!Array.isArray(seeds)) throw new Error(`${relPath}#${exportName} 非数组`)
+      let filled = 0
+      let skipped = 0
+      for (const w of seeds) {
+        stats.legacyTotal++
+        const result = registry.offer(mapLegacySeed(w, stats.legacyTotal, deckId, lang), 'legacy')
+        if (result === 'filled') { filled++; stats.legacyFilled++ } else { skipped++; stats.legacySkipped++ }
+      }
+      const byLevel = {}
+      for (const w of seeds) {
+        const lv = String(lang === 'ru' ? (w.level || w.cefr || 'A1') : (w.cefr || 'B1')).toUpperCase()
+        byLevel[lv] = (byLevel[lv] || 0) + 1
+      }
+      sourceStats[deckId] = { total: seeds.length, filled, skipped, byLevel }
+    }
+    notes.push(`老词库补缺：扫描 ${stats.legacyTotal} 条 → 补入 ${stats.legacyFilled} 条，主源已有 ${stats.legacySkipped} 条跳过`)
+  } catch (err) {
+    console.error('[offline-packs] 老词库补缺失败：', err.message)
+    process.exitCode = 1
+  }
+
+  // ---- 3. 按 (lang, level) 分组切片；同一组内按 lemmaNormalized 排序保证可复现 ----
+  const groups = new Map()
+  for (const { level, entry } of registry.values()) {
+    if (!CEFR_LEVELS.includes(level)) continue
+    if (ONLY_LEVEL && level !== ONLY_LEVEL) continue
+    const key = `${entry.lang}:${level}`
+    const list = groups.get(key) || []
+    list.push(entry)
+    groups.set(key, list)
+  }
+  for (const [key, list] of [...groups.entries()]) {
+    list.sort((a, b) => a.lemmaNormalized.localeCompare(b.lemmaNormalized))
+    const [lang, level] = key.split(':')
+    const picked = LIMIT ? list.slice(0, LIMIT) : list
+    if (!picked.length) continue
+    for (const [i, batch] of chunk(picked, MAX_PER_PACK).entries()) {
+      const suffix = LIMIT ? '-test' : ''
+      const part = picked.length > MAX_PER_PACK || LIMIT ? `-${i + 1}` : ''
+      const id = `${lang}-${level.toLowerCase()}${suffix}${part}`
+      packages.push(await emitPack(id, lang, level, batch))
+    }
+    notes.push(`${lang.toUpperCase()} ${level}：合并 ${list.length} 条 → ${picked.length} 条 → ${chunk(picked, MAX_PER_PACK).length} 包${LIMIT ? '（--limit 测试截断）' : ''}`)
+  }
+
+  // ---- 4. 旧测试源（显式 --test-source，独立包，不与正式包混） ----
   if (argv.get('test-source') === 'cefr') {
     const csv = await fetchGithubBlobJson('kamronsaparbaev/cefr-dataset', 'cefr_mega_dataset.csv', 'main')
     const lines = csv.split(/\r?\n/)
@@ -290,8 +372,6 @@ async function main() {
       notes.push(`cefr 测试源 ${level}：${all.length} → ${picked.length} 条`)
     }
   }
-
-  // ---- carryword 测试源（仅显式指定时生成，不与主源混包） ----
   if (argv.get('test-source') === 'carryword') {
     const data = await fetchGithubJson('carryword/english-vocabulary', 'data/en-synonym-thesaurus.json', 'main')
     const picked = LIMIT ? data.entries.slice(0, LIMIT) : data.entries
@@ -302,26 +382,14 @@ async function main() {
     notes.push(`carryword 测试源：${data.entries.length} → ${picked.length} 条`)
   }
 
-  // ---- 俄语：项目自写词条（降级测试包） ----
-  try {
-    const seeds = await loadLocalTs('src/data/wordDecks/russianDecks.ts', 'RU_A1_SEED')
-    const picked = LIMIT ? seeds.slice(0, LIMIT) : seeds
-    for (const [i, batch] of chunk(picked, MAX_PER_PACK).entries()) {
-      const id = `ru-A1${picked.length > MAX_PER_PACK ? `-${i + 1}` : ''}${LIMIT ? '-test' : ''}`
-      packages.push(await emitPack(id, 'ru', 'A1', batch.map(mapRussian)))
-    }
-    notes.push(`俄语降级源读取 ${seeds.length} 条，映射 ${picked.length} 条 → ${chunk(picked, MAX_PER_PACK).length} 包`)
-  } catch (err) {
-    console.error('[offline-packs] 俄语源失败：', err.message)
-    process.exitCode = 1
-  }
-
   const manifest = {
     manifestVersion: 1,
     generatedAt: new Date().toISOString(),
     maxWordsPerPack: MAX_PER_PACK,
     encoding: 'JSONL + gzip (one entry per line)',
     queryIndex: 'lemmaNormalized + lang',
+    /** 数据落地统计：主源优先 + 老词库补缺的可核验数字 */
+    stats: { ...stats, byDeck: sourceStats },
     packages,
   }
   await writeFile(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
@@ -336,8 +404,16 @@ async function main() {
         license: 'CC BY 4.0',
         licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
         contentLicenseUrl: 'https://github.com/designfuchen/word-atlas/blob/main/CONTENT_LICENSE.md',
-        modifications: '从 data/word-atlas.json 提取 w/uk/us/senses/ex/syn/cefr/topic；按 CEFR（A1–C2）分组切片，每包 ≤200 词；中文释义取 senses[0].zh，英文释义存 senses[0].defEn；IPA 取英式 uk（去斜杠），美式存 tags；例句取 ex[0] 中英对照；同义词 syn 写入 tags/synonyms。未修改原释义文本，仅做字段映射与切片。',
+        modifications: '从 data/word-atlas.json 提取 w/uk/us/senses/ex/syn/cefr/topic；按 CEFR（A1–C2）分组切片，每包 ≤200 词；中文释义取 senses[0].zh，英文释义存 senses[0].defEn；IPA 取英式 uk（去斜杠），美式存 tags；例句取 ex[0] 中英对照；同义词 syn 写入 tags/synonyms。作为主源优先入表：同一 lang+lemmaNormalized 只保留主源版本，老词库仅在缺词时补入。未修改原释义文本，仅做字段映射与切片。',
         attribution: 'Word Atlas contributors (词光) — CC BY 4.0 — https://github.com/designfuchen/word-atlas',
+      },
+      {
+        id: 'lingua-buddy/wordLabSeeds',
+        name: 'LinguaBuddy 老词库（项目自写）',
+        url: 'local://src/data/wordDecks/',
+        license: 'self-authored',
+        licenseUrl: '',
+        modifications: `补缺源：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 ${stats.legacyFilled} 条，跳过 ${stats.legacySkipped} 条。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。`,
       },
       {
         id: 'carryword/english-vocabulary',
@@ -351,7 +427,7 @@ async function main() {
         url: 'local://src/data/wordDecks/russianDecks.ts',
         license: 'self-authored',
         licenseUrl: '',
-        modifications: '阶段 1 俄语测试包使用项目自写词条（无第三方版权）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。',
+        modifications: '俄语词条来自项目自写 RU_A1_SEED / RU_A2_SEED（含 EXTRA）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。',
       },
     ],
     excluded: [
@@ -376,6 +452,7 @@ async function main() {
   for (const p of packages) {
     console.log(`  ✓ ${p.file}  ${p.count} 词  ${p.bytes}B / ${p.rawBytes}B  sha256=${p.sha256.slice(0, 12)}…`)
   }
+  console.log(`[offline-packs] 共 ${packages.length} 包，主源 ${stats.primary} 条 + 老词库补缺 ${stats.legacyFilled} 条`)
   console.log('[offline-packs] 生成 manifest.json + attribution.json 完成')
 }
 
