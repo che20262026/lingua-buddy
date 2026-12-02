@@ -17,9 +17,11 @@
 export {
   setOfflinePackBackend, createMemoryOfflineBackend, queryLexiconPrefix,
 } from '../lib/offlinePackDb'
-export { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'
+export { setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard } from '../data/wordDecks'
 
-import { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'
+import {
+  setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard, DECK_META,
+} from '../data/wordDecks'
 import { listOfflinePacks, queryLexiconPrefix } from '../lib/offlinePackDb'
 import type { DeckId, WordEntry } from '../wordLabTypes'
 import type { LexiconEntry } from './offlinePackTypes'
@@ -64,12 +66,19 @@ export async function collectPackWords(): Promise<Map<DeckId, WordEntry[]>> {
     if (meta.status !== 'ready') continue
     const lang = meta.lang
     const entries = await queryLexiconPrefix('', lang, 100000)
-    const deckId = levelToDeckId(lang, meta.level)
+    // 老词库专属包优先回自己的 deck（pack-cet6 → cet6），不再按 level 错投 cet4
+    const legacyDeck = meta.legacyDeck as DeckId | undefined
+    const deckId: DeckId = legacyDeck && DECK_META[legacyDeck]
+      ? legacyDeck
+      : levelToDeckId(lang, meta.level)
+    // 数据保护：内置硬编码词条永远优先，包里同形词直接跳过，旧释义/例句/分级零覆盖
+    const builtin = new Set(builtinShard(deckId).map((w) => w.word.toLowerCase()))
     const list = byDeck.get(deckId) || []
     for (const e of entries) {
-      // 只收当前包自己的词条，避免把别的等级词重复塞进同一 deck
       if (e.packId !== meta.id) continue
-      if (list.some((w) => w.word === e.lemmaNormalized)) continue
+      const key = e.lemmaNormalized.toLowerCase()
+      if (builtin.has(key)) continue
+      if (list.some((w) => w.word === key)) continue
       list.push(lexiconToWordEntry(e, deckId))
     }
     byDeck.set(deckId, list)

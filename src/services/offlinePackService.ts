@@ -421,6 +421,7 @@ const realService: OfflinePackService = {
           id: packId, lang: item.lang, level: item.level, count: item.count, file: item.file,
           bytes: item.bytes, rawBytes: item.rawBytes, sha256: item.sha256, status: 'error',
           chunksDone: 0, chunksTotal: 1, downloadedAt: Date.now(), dataVersion: manifest.generatedAt,
+          ...(item.legacyDeck ? { legacyDeck: item.legacyDeck } : {}),
           error: 'SHA-256 校验失败（已重试一次）',
         })
         return { ok: false, packId, code: 'CHECKSUM_FAILED', entriesWritten: 0, message: '校验失败，请稍后重试' }
@@ -433,6 +434,7 @@ const realService: OfflinePackService = {
         id: packId, lang: item.lang, level: item.level, count: written, file: item.file,
         bytes: item.bytes, rawBytes: item.rawBytes, sha256: item.sha256, status: 'ready',
         chunksDone: 0, chunksTotal: 0, downloadedAt: Date.now(), dataVersion: manifest.generatedAt,
+        ...(item.legacyDeck ? { legacyDeck: item.legacyDeck } : {}),
       })
       await deletePackChunks(packId)
       report('ready', { bytesDownloaded: item.bytes, bytesTotal: item.bytes })

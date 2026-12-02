@@ -21,6 +21,8 @@ export interface PackManifestItem {
   title?: string
   /** UI 分组：CEFR / CET / IELTS / ТРКИ */
   band?: string
+  /** 整级包由多少个原 200 词分片合并而来（仅说明用，UI 不展示「第 N 片」） */
+  shardsMerged?: number
   /** legacy 包对应的原 deckId，用于「开始学习」映射到既有 7 库 / 俄语库 */
   legacyDeck?: string
 }
@@ -73,6 +75,8 @@ export interface OfflinePackMeta {
   downloadedAt: number
   /** 数据版本，来自 manifest.generatedAt */
   dataVersion: string
+  /** legacy 包对应的原 deckId，归库时优先于 level 映射 */
+  legacyDeck?: string
   error?: string
 }
 

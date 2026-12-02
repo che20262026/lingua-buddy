@@ -2,13 +2,13 @@
 /**
  * [阶段 1 + 真实数据落地] 离线词库包数据管道
  * ------------------------------------------------------------------
- * 读取 GitHub 原始词库 + 项目内老词库 → 统一 schema → 按 ≤200 词切片 →
- * 生成 .jsonl.gz + manifest.json（SHA-256/大小/词数）+ attribution.json。
+ * 读取 GitHub 原始词库 + 项目内老词库 → 统一 schema → 每个 (语言, CEFR 等级) 聚合为
+ * 一个整级大包（不再对外暴露第 N 片）→ 生成 .jsonl.pkg + manifest.json + attribution.json。
  *
  * 用法：
  *   node scripts/build-offline-packs.mjs --limit=50        # 每级极小测试包（测试入口保留，永不删除）
  *   node scripts/build-offline-packs.mjs --level=A1        # 只生成 A1 全量
- *   node scripts/build-offline-packs.mjs                   # 全量：word-atlas 优先 + 老词库补缺
+ *   node scripts/build-offline-packs.mjs                   # 全量：word-atlas 优先 + 老词库补缺，每级一个整包
  *   node scripts/build-offline-packs.mjs --test-source=cefr|carryword   # 旧测试源，独立包不混正式包
  *
  * 主源：designfuchen/word-atlas（词光，data/word-atlas.json，CC BY 4.0，7298 雅思词含中英释义/IPA/例句）
@@ -27,7 +27,7 @@
  */
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -339,7 +339,9 @@ async function main() {
     process.exitCode = 1
   }
 
-  // ---- 3. 按 (lang, level) 分组切片；同一组内按 lemmaNormalized 排序保证可复现 ----
+  // ---- 3. 按 (lang, level) 聚合成【一个整级大包】；不再对外暴露第 N 片 ----
+  // 单包 gzip 后约 0.15–0.4 MB（原文 0.5–1.3 MB），远低于用户给的 1–2 MB 上限；
+  // 把 200 词碎片在构建期合并，UI 只显示一级一张卡，点击一次下载整级。
   const groups = new Map()
   for (const { level, entry } of registry.values()) {
     if (!CEFR_LEVELS.includes(level)) continue
@@ -354,18 +356,15 @@ async function main() {
     const [lang, level] = key.split(':')
     const picked = LIMIT ? list.slice(0, LIMIT) : list
     if (!picked.length) continue
-    for (const [i, batch] of chunk(picked, MAX_PER_PACK).entries()) {
-      const suffix = LIMIT ? '-test' : ''
-      const part = picked.length > MAX_PER_PACK || LIMIT ? `-${i + 1}` : ''
-      const id = `${lang}-${level.toLowerCase()}${suffix}${part}`
-      const sliceLabel = picked.length > MAX_PER_PACK || LIMIT ? ` · 第 ${i + 1} 片` : ''
-      packages.push(await emitPack(id, lang, level, batch, {
-        kind: 'cefr',
-        title: `${lang === 'ru' ? '俄语 ' : ''}${level} 核心词库${sliceLabel}`,
-        band: 'CEFR',
-      }))
-    }
-    notes.push(`${lang.toUpperCase()} ${level}：合并 ${list.length} 条 → ${picked.length} 条 → ${chunk(picked, MAX_PER_PACK).length} 包${LIMIT ? '（--limit 测试截断）' : ''}`)
+    const id = `${lang}-${level.toLowerCase()}${LIMIT ? '-test' : ''}`
+    packages.push(await emitPack(id, lang, level, picked, {
+      kind: 'cefr',
+      title: `${lang === 'ru' ? '俄语 ' : ''}${level} 核心扩展包`,
+      band: 'CEFR',
+      /** 供 UI 说明「由 N 个原 200 词分片合并」，不再展示第 N 片 */
+      shardsMerged: Math.ceil(picked.length / MAX_PER_PACK),
+    }))
+    notes.push(`${lang.toUpperCase()} ${level}：合并 ${list.length} 条 → ${picked.length} 条 → 1 个整级包（原 ${Math.ceil(picked.length / MAX_PER_PACK)} 片）${LIMIT ? '（--limit 测试截断）' : ''}`)
   }
 
   // ---- 3b. 老词库专属包：旧界面名字原样成为可下载包，数据由本脚本切分成 .jsonl.gz ----
@@ -429,6 +428,20 @@ async function main() {
     packages,
   }
   await writeFile(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+
+  // 全量构建时清掉历史碎片与旧 .gz：只删本脚本生成的包扩展名，manifest 引用的一个不动。
+  // --limit / --level / --test-source 模式不清，避免把别的构建产物误删。
+  if (!LIMIT && !ONLY_LEVEL && !argv.has('test-source')) {
+    const keep = new Set(packages.map((p) => p.file))
+    let removed = 0
+    for (const file of await readdir(OUT_DIR)) {
+      if (/\.jsonl\.(pkg|gz)$/.test(file) && !keep.has(file)) {
+        await unlink(path.join(OUT_DIR, file))
+        removed++
+      }
+    }
+    if (removed) notes.push(`清理历史碎片/旧 .gz：${removed} 个文件（manifest 引用包保持不动）`)
+  }
 
   const attribution = {
     generatedAt: new Date().toISOString(),

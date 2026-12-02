@@ -1,13 +1,19 @@
+import { useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { DECK_IDS, DECK_META, CHINA_DECK_IDS, RUSSIAN_DECK_IDS_ALL } from '../data/wordDecks'
 import { remainingQuota, startWordSession } from '../lib/wordLabFlow'
+import { WordPackLibrary } from '../components/WordPackLibrary'
 import { Card, Chip, Icon, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 
-/** 词库选择页：7 个词库、分片词数、已学进度 */
+/**
+ * 二级「词库中心」：栏 A 官方精选（内置词库原样保留 + 可下载完整包），
+ * 栏 B 在线扩展（CEFR 整级包）。条件渲染，不把另一栏塞进 DOM 冒充隐藏。
+ */
 export function DeckPicker() {
   const app = useApp()
   const { data } = app
+  const [tab, setTab] = useState<'builtin' | 'packs'>('builtin')
   const active = data.deckSelection.activeDeckId
   const remaining = remainingQuota(data.wordDailyQuota)
   const quotaFull = remaining <= 0
@@ -21,18 +27,37 @@ export function DeckPicker() {
 
   return (
     <div className="animate-in space-y-5">
-      {/* [迁移入口] 旧词库名原样成为可下载包；这里只做导引，真正的清单/下载/学习在词场首页 */}
+      <div>
+        <h1 className="font-display text-lg font-black text-ink">词库中心</h1>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+          内置词库与在线扩展包分区管理；换库不丢失已学进度。
+        </p>
+        <div role="toolbar" aria-label="词库分类" className="mt-3 flex gap-2 rounded-2xl bg-white p-1.5 shadow-sm">
+          <button type="button" data-testid="deckcenter-tab-builtin" aria-pressed={tab === 'builtin'}
+            onClick={() => setTab('builtin')}
+            className={`min-h-[44px] flex-1 rounded-xl text-[12px] font-bold transition ${tab === 'builtin' ? 'bg-brand-500 text-white' : 'text-brand-600'}`}>
+            官方精选词库
+          </button>
+          <button type="button" data-testid="deckcenter-tab-packs" aria-pressed={tab === 'packs'}
+            onClick={() => setTab('packs')}
+            className={`min-h-[44px] flex-1 rounded-xl text-[12px] font-bold transition ${tab === 'packs' ? 'bg-brand-500 text-white' : 'text-brand-600'}`}>
+            在线扩展词库包
+          </button>
+        </div>
+      </div>
+
+      {tab === 'builtin' && (<>
       <Card testId="deckpack-migration">
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1">
-            <p className="font-display text-sm font-black text-ink">四级核心 / 雅思 5.5 已升级为离线词库包</p>
+            <p className="font-display text-sm font-black text-ink">内置词库原样保留，词条一个不删</p>
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              下面的内置种子词库保留已学进度；想学真实全量词条，去词场首页下载对应词库包，下载后点「开始学习」直接从包里取词。
+              学内置版时会自动并入已下载包的词条（同形词条以内置版本为准）；完整包也可在本栏单独下载学习。
             </p>
           </div>
-          <button type="button" data-testid="deckpack-migration-entry" onClick={() => app.navigate('wordLab')}
+          <button type="button" data-testid="deckpack-migration-entry" onClick={() => setTab('packs')}
             className="btn-primary !py-2 !text-[11px]">
-            <Icon name="download" size={13} />去下载词库包
+            <Icon name="download" size={13} />看扩展包
           </button>
         </div>
       </Card>
@@ -159,10 +184,18 @@ export function DeckPicker() {
         </div>
       </Card>
 
+      {/* 栏 A 附：旧界面名字对应的可下载完整包（与内置版并存，不覆盖内置数据） */}
+      <WordPackLibrary lang={showRussian ? 'ru' : 'en'} filter="legacy" compact />
+
       <div className="rounded-2xl bg-white/60 p-4 text-center text-[11px] leading-relaxed text-muted">
         词表来自公开考试大纲的事实性词频清单；释义自行改写，例句为自建模板句；配图走离线 SVG / emoji 兜底，零网络请求。
         China Learner Track 场景词包全部原创，来源与许可分层见 README 第十九章。
       </div>
+      </>)}
+
+      {tab === 'packs' && (
+        <WordPackLibrary lang={showRussian ? 'ru' : 'en'} filter="cefr" />
+      )}
     </div>
   )
 }

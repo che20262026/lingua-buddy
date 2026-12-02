@@ -4,7 +4,6 @@ import { dueWords, wordLabStats } from '../lib/wordScheduler'
 import { remainingQuota, startWordSession, SESSION_SIZE } from '../lib/wordLabFlow'
 import { DECK_IDS, DECK_META, firstShard } from '../data/wordDecks'
 import { installOfflineWordSource } from '../services/wordSourceProvider'
-import { WordPackLibrary } from '../components/WordPackLibrary'
 import { Card, Chip, EmptyState, Icon, ProgressRing, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
@@ -70,6 +69,15 @@ export function WordLabHome() {
     <>
     <div className="wl-board animate-in min-h-screen bg-[#f7f8fb] px-4 pb-32 pt-5 sm:px-6">
       <div className="mx-auto max-w-[640px] space-y-3">
+        {/* 唯一收拢入口放首屏顶部：所有词库列表都进二级「词库中心」 */}
+        <div className="flex items-center justify-between gap-3 px-1">
+          <h1 className="font-display text-base font-black text-ink">词场</h1>
+          <button type="button" data-testid="wordlab-deck-center-entry" onClick={() => app.navigate('deckPicker')}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-brand-200 bg-white px-3 text-[12px] font-bold text-brand-600 shadow-sm transition active:scale-[0.98] hover:bg-brand-50">
+            <Icon name="book" size={15} />更换词库 / 词库中心<Icon name="right" size={14} />
+          </button>
+        </div>
+
         {/* 改动 A：今日词场 + 当前词库 并列双卡（窄屏堆叠，≥640px 两列等宽） */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {/* ① 今日词场 */}
@@ -149,16 +157,9 @@ export function WordLabHome() {
                     <Icon name="cards" size={14} />
                     {quotaFull ? '今日新词已满' : `学 ${Math.min(SESSION_SIZE, remaining)} 个新词`}
                   </button>
-                  {/* 无边框文字按钮：品牌强调色 */}
                   <button type="button" onClick={() => app.navigate('deckPicker')}
                     className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
                     <Icon name="book" size={14} />换词库
-                  </button>
-                  {/* [包体系] 就地滚到本页「在线扩展词库包」，不再跳走；不新增底栏 */}
-                  <button type="button" data-testid="wordlab-offline-pack-entry"
-                    onClick={() => document.getElementById('wordpack-zone')?.scrollIntoView?.({ behavior: 'smooth' })}
-                    className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
-                    <Icon name="download" size={14} />离线词库
                   </button>
                 </div>
               </div>
@@ -171,10 +172,6 @@ export function WordLabHome() {
           </section>
         </div>
 
-        {/* 区域二：在线扩展词库包（动态 manifest + 下载/进度/开始学习） */}
-        <div id="wordpack-zone">
-          <WordPackLibrary lang={currentLang} />
-        </div>
 
         {/* 改动 C：五步学习法声明 —— 常量控制不渲染；文案数据在 FIVE_STEPS 中完整保留 */}
         {SHOW_FIVE_STEPS_ON_HOME && (

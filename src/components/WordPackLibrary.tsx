@@ -1,10 +1,10 @@
 /**
- * [词场首页 · 区域二] 在线扩展词库包
+ * [二级词库中心] 词库包列表（整级大包，不再展示第 N 片）
  * ------------------------------------------------------------------
- * 直接消费 public/offline-packs/manifest.json（经 offlinePackService 唯一入口），
- * 按「CEFR / CET / IELTS / ТРКИ」分组展示；每包显示真实词数与包大小，
- * 三态按钮：下载 → 进度 → 开始学习。已下载包走 startPackSession 从包内取词，
- * 不再读旧种子词库。组件不新增 localStorage 键、不占底部导航、不直接 fetch。
+ * filter='cefr'   → 栏 B 在线扩展包：A1–C2 每级一个完整包
+ * filter='legacy' → 栏 A 官方精选的可下载完整包：四级核心 / 雅思 5.5 / 俄语 A1…
+ * 直接消费 public/offline-packs/manifest.json；三态按钮 下载 → 进度 → 开始学习。
+ * 已下载包走 startPackSession 从包内取词；不新增 localStorage 键 / 底栏 / 直接 fetch。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store/useAppStore'
@@ -32,7 +32,9 @@ const BAND_NOTE: Record<string, string> = {
 const packTitle = (p: PackManifestItem) => p.title || `${p.level} 词库`
 const packSize = (p: PackManifestItem) => `${Math.max(1, Math.round(p.bytes / 1024))} KB`
 
-export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
+export function WordPackLibrary({
+  lang, filter = 'cefr', compact = false,
+}: { lang: 'en' | 'ru'; filter?: 'cefr' | 'legacy'; compact?: boolean }) {
   const app = useApp()
   const [catalog, setCatalog] = useState<PackManifestItem[]>([])
   const [downloaded, setDownloaded] = useState<OfflinePackMeta[]>([])
@@ -68,7 +70,9 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
     const byBand = new Map<string, PackManifestItem[]>()
     for (const p of catalog) {
       if (p.lang !== lang) continue
-      const band = p.band || (p.kind === 'legacy' ? 'CET' : 'CEFR')
+      const kind = p.kind || 'cefr'
+      if (kind !== filter) continue
+      const band = p.band || (kind === 'legacy' ? 'CET' : 'CEFR')
       const list = byBand.get(band) || []
       list.push(p)
       byBand.set(band, list)
@@ -79,7 +83,7 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
         band,
         list: [...list].sort((a, b) => a.level.localeCompare(b.level) || a.id.localeCompare(b.id)),
       }))
-  }, [catalog, lang])
+  }, [catalog, lang, filter])
 
   const readyIds = useMemo(
     () => new Set(downloaded.filter((p) => p.status === 'ready').map((p) => p.id)),
@@ -119,12 +123,17 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
   }
 
   return (
-    <section data-testid="wordpack-library" className="rounded-3xl bg-white p-4 shadow-sm">
+    <section data-testid="wordpack-library"
+      className={compact ? 'rounded-2xl bg-white p-3' : 'rounded-3xl bg-white p-4 shadow-sm'}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-base font-black text-ink">在线扩展词库包</h2>
+          <h2 className="font-display text-base font-black text-ink">
+            {filter === 'legacy' ? '官方精选 · 完整包' : '在线扩展词库包'}
+          </h2>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-            词库清单实时从云端 manifest 读取；下载后断网也能学，进度只存本机。
+            {filter === 'legacy'
+              ? '内置词库原样保留；完整包下载后与内置词条取并集，旧词一个不丢。'
+              : '每个等级一个完整大包，点一次下载整级；清单实时读取，进度只存本机。'}
           </p>
         </div>
         <button type="button" data-testid="wordpack-refresh" onClick={load}
@@ -176,6 +185,11 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
                         <p className="mt-0.5 text-[10px] text-muted">
                           {p.count} 词 · {packSize(p)} · CEFR {p.level}
                         </p>
+                        {!!p.shardsMerged && p.shardsMerged > 1 && (
+                          <p className="mt-0.5 text-[9px] text-brand-600">
+                            整级包 · 由 {p.shardsMerged} 个原分片合并，一次下完
+                          </p>
+                        )}
                       </div>
                       {p.kind === 'legacy' && (
                         <Chip tone="coral" className="!px-1.5 !py-0.5 !text-[9px]">旧词库升级</Chip>

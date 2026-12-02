@@ -106,6 +106,11 @@ export function firstShard(deckId: DeckId): WordEntry[] {
   return [...(SEEDS[deckId] || []), ...getDeckExtraWords(deckId)]
 }
 
+/** [数据保护] 只看内置硬编码词条，不含任何离线包注入；并集去重时用它保证旧词优先 */
+export function builtinShard(deckId: DeckId): WordEntry[] {
+  return [...(SEEDS[deckId] || [])]
+}
+
 /** 词表内查找（跨全部词库，小写匹配；找不到返回 undefined） */
 export function findWord(word: string): WordEntry | undefined {
   const key = word.toLowerCase().trim()
