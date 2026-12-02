@@ -13,6 +13,16 @@ export interface PackManifestItem {
   bytes: number
   rawBytes: number
   sha256: string
+  /** gzip 原文的 SHA-256；服务器自动解压时用它校验未压缩字节（旧 manifest 可能没有） */
+  rawSha256?: string
+  /** 包类型：缺省 = CEFR 全量切片；legacy = 旧界面词库的策展包（四级核心 / 雅思 5.5…） */
+  kind?: 'cefr' | 'legacy'
+  /** 展示名（legacy 包自带，如「四级核心」）；CEFR 包缺省时 UI 从 level 推导 */
+  title?: string
+  /** UI 分组：CEFR / CET / IELTS / ТРКИ */
+  band?: string
+  /** legacy 包对应的原 deckId，用于「开始学习」映射到既有 7 库 / 俄语库 */
+  legacyDeck?: string
 }
 
 /** manifest.json 里的构建统计（主源优先 + 老词库补缺的可核验数字） */
@@ -21,6 +31,8 @@ export interface PackBuildStats {
   legacyTotal: number
   legacyFilled: number
   legacySkipped: number
+  /** 老词库专属包数量（7 英语 + 2 俄语） */
+  legacyPacks?: number
   byDeck?: Record<string, {
     total: number
     filled: number

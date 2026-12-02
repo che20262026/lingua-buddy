@@ -244,32 +244,41 @@ function mapLegacySeed(w, idx, deckId, lang) {
   }
 }
 
-/** 老词库定义：[相对路径, 导出名, deckId, 语言]，分级直接取词条自身的 cefr/level */
+/**
+ * 老词库定义：[相对路径, 导出名, deckId, 语言, 展示名, UI 分组, 等级]
+ * - 分级直接取词条自身的 cefr/level（补缺用），展示等级取 DECK_META 的主档（专属包用）
+ * - 展示名/分组把旧界面「四级核心 / 雅思 5.5」平移到离线包体系，用户不需要重新认词库
+ */
 const LEGACY_SEEDS = [
-  ['src/data/wordDecks/junior3500.ts', 'JUNIOR_3500_SEED', 'junior_3500', 'en'],
-  ['src/data/wordDecks/senior5000.ts', 'SENIOR_5000_SEED', 'senior_5000', 'en'],
-  ['src/data/wordDecks/cet4.ts', 'CET4_SEED', 'cet4', 'en'],
-  ['src/data/wordDecks/cet6.ts', 'CET6_SEED', 'cet6', 'en'],
-  ['src/data/wordDecks/ielts55.ts', 'IELTS55_SEED', 'ielts_55', 'en'],
-  ['src/data/wordDecks/ielts65.ts', 'IELTS65_SEED', 'ielts_65', 'en'],
-  ['src/data/wordDecks/ielts75.ts', 'IELTS75_SEED', 'ielts_75', 'en'],
-  ['src/data/wordDecks/russianDecks.ts', 'RU_A1_SEED', 'ru_a1', 'ru'],
-  ['src/data/wordDecks/russianDecks.ts', 'RU_A2_SEED', 'ru_a2', 'ru'],
+  ['src/data/wordDecks/junior3500.ts', 'JUNIOR_3500_SEED', 'junior_3500', 'en', '初中 3500', 'CEFR', 'A2'],
+  ['src/data/wordDecks/senior5000.ts', 'SENIOR_5000_SEED', 'senior_5000', 'en', '高中 5000', 'CEFR', 'B1'],
+  ['src/data/wordDecks/cet4.ts', 'CET4_SEED', 'cet4', 'en', '四级核心', 'CET', 'B2'],
+  ['src/data/wordDecks/cet6.ts', 'CET6_SEED', 'cet6', 'en', '六级核心', 'CET', 'B2'],
+  ['src/data/wordDecks/ielts55.ts', 'IELTS55_SEED', 'ielts_55', 'en', '雅思 5.5', 'IELTS', 'B1'],
+  ['src/data/wordDecks/ielts65.ts', 'IELTS65_SEED', 'ielts_65', 'en', '雅思 6.5', 'IELTS', 'B2'],
+  ['src/data/wordDecks/ielts75.ts', 'IELTS75_SEED', 'ielts_75', 'en', '雅思 7.5', 'IELTS', 'C1'],
+  ['src/data/wordDecks/russianDecks.ts', 'RU_A1_SEED', 'ru_a1', 'ru', '俄语 ТРКИ A1', 'ТРКИ', 'A1'],
+  ['src/data/wordDecks/russianDecks.ts', 'RU_A2_SEED', 'ru_a2', 'ru', '俄语 ТРКИ A2', 'ТРКИ', 'A2'],
 ]
 
 /* ---------------- 打包输出 ---------------- */
 
-async function emitPack(id, lang, level, entries) {
+async function emitPack(id, lang, level, entries, extra = {}) {
   const jsonl = entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
   const raw = Buffer.from(jsonl, 'utf8')
   const gz = gzipSync(raw, { level: 9 })
-  await writeFile(path.join(OUT_DIR, `${id}.jsonl.gz`), gz)
+  // 后缀刻意用 .pkg 而不是 .gz：静态服务器（vite preview / Netlify）会对 *.gz
+  // 自动回 Content-Encoding: gzip，fetch 拿到的是已解压体，Range 分片与二次解压都会错。
+  await writeFile(path.join(OUT_DIR, `${id}.jsonl.pkg`), gz)
   return {
     id, lang, level, count: entries.length,
-    file: `${id}.jsonl.gz`,
+    file: `${id}.jsonl.pkg`,
     bytes: gz.length,
     rawBytes: raw.length,
     sha256: sha256(gz),
+    /** 服务器若自动解压，前端可改用未压缩字节的哈希校验 */
+    rawSha256: sha256(raw),
+    ...extra,
   }
 }
 
@@ -280,6 +289,8 @@ async function main() {
   const registry = makeRegistry()
   const stats = { primary: 0, legacyTotal: 0, legacyFilled: 0, legacySkipped: 0 }
   const sourceStats = {}
+  /** 老词库专属包的词条，独立于「补缺」登记表：每个旧 deck 原样成包，保证旧名字有真实包可下载 */
+  const legacyDeckPacks = []
 
   // ---- 1. 英语主源：word-atlas 词光（CC BY 4.0，按 CEFR 分组，先入登记表） ----
   try {
@@ -300,15 +311,18 @@ async function main() {
 
   // ---- 2. 项目自写老词库：只补主源没有的词形；分级保留词条自带 cefr/level ----
   try {
-    for (const [relPath, exportName, deckId, lang] of LEGACY_SEEDS) {
+    for (const [relPath, exportName, deckId, lang, title, band, deckLevel] of LEGACY_SEEDS) {
       const mod = await loadLocalTs(relPath)
       const seeds = mod[exportName]
       if (!Array.isArray(seeds)) throw new Error(`${relPath}#${exportName} 非数组`)
       let filled = 0
       let skipped = 0
+      const deckEntries = []
       for (const w of seeds) {
         stats.legacyTotal++
-        const result = registry.offer(mapLegacySeed(w, stats.legacyTotal, deckId, lang), 'legacy')
+        const entry = mapLegacySeed(w, stats.legacyTotal, deckId, lang)
+        deckEntries.push(entry)
+        const result = registry.offer(entry, 'legacy')
         if (result === 'filled') { filled++; stats.legacyFilled++ } else { skipped++; stats.legacySkipped++ }
       }
       const byLevel = {}
@@ -317,6 +331,7 @@ async function main() {
         byLevel[lv] = (byLevel[lv] || 0) + 1
       }
       sourceStats[deckId] = { total: seeds.length, filled, skipped, byLevel }
+      legacyDeckPacks.push({ deckId, lang, level: deckLevel, title, band, entries: deckEntries })
     }
     notes.push(`老词库补缺：扫描 ${stats.legacyTotal} 条 → 补入 ${stats.legacyFilled} 条，主源已有 ${stats.legacySkipped} 条跳过`)
   } catch (err) {
@@ -343,10 +358,31 @@ async function main() {
       const suffix = LIMIT ? '-test' : ''
       const part = picked.length > MAX_PER_PACK || LIMIT ? `-${i + 1}` : ''
       const id = `${lang}-${level.toLowerCase()}${suffix}${part}`
-      packages.push(await emitPack(id, lang, level, batch))
+      const sliceLabel = picked.length > MAX_PER_PACK || LIMIT ? ` · 第 ${i + 1} 片` : ''
+      packages.push(await emitPack(id, lang, level, batch, {
+        kind: 'cefr',
+        title: `${lang === 'ru' ? '俄语 ' : ''}${level} 核心词库${sliceLabel}`,
+        band: 'CEFR',
+      }))
     }
     notes.push(`${lang.toUpperCase()} ${level}：合并 ${list.length} 条 → ${picked.length} 条 → ${chunk(picked, MAX_PER_PACK).length} 包${LIMIT ? '（--limit 测试截断）' : ''}`)
   }
+
+  // ---- 3b. 老词库专属包：旧界面名字原样成为可下载包，数据由本脚本切分成 .jsonl.gz ----
+  // 与 CEFR 包并存的「策展视图」：同一词形可能同时出现在两种包里（一个按等级、一个按教材），
+  // 去重只在 CEFR 主集合内保证；专属包带 kind='legacy' + legacyDeck 供 UI 分组和冒烟核对。
+  for (const { deckId, lang, level, title, band, entries } of legacyDeckPacks) {
+    if (ONLY_LEVEL && level !== ONLY_LEVEL) continue
+    const picked = LIMIT ? entries.slice(0, LIMIT) : entries
+    if (!picked.length) continue
+    for (const [i, batch] of chunk(picked, MAX_PER_PACK).entries()) {
+      const id = `pack-${deckId}${picked.length > MAX_PER_PACK ? `-${i + 1}` : ''}`
+      packages.push(await emitPack(id, lang, level, batch, {
+        kind: 'legacy', title, band, legacyDeck: deckId,
+      }))
+    }
+  }
+  notes.push(`老词库专属包：${legacyDeckPacks.length} 个（7 英语 + 2 俄语），旧界面名称平移为可下载包`)
 
   // ---- 4. 旧测试源（显式 --test-source，独立包，不与正式包混） ----
   if (argv.get('test-source') === 'cefr') {
@@ -389,7 +425,7 @@ async function main() {
     encoding: 'JSONL + gzip (one entry per line)',
     queryIndex: 'lemmaNormalized + lang',
     /** 数据落地统计：主源优先 + 老词库补缺的可核验数字 */
-    stats: { ...stats, byDeck: sourceStats },
+    stats: { ...stats, legacyPacks: legacyDeckPacks.length, byDeck: sourceStats },
     packages,
   }
   await writeFile(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
@@ -413,7 +449,7 @@ async function main() {
         url: 'local://src/data/wordDecks/',
         license: 'self-authored',
         licenseUrl: '',
-        modifications: `补缺源：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 ${stats.legacyFilled} 条，跳过 ${stats.legacySkipped} 条。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。`,
+        modifications: `补缺源 + 老词库专属包：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 ${stats.legacyFilled} 条，跳过 ${stats.legacySkipped} 条；另外按旧界面名称原样生成 ${legacyDeckPacks.length} 个策展包（四级核心 / 雅思 5.5 / 俄语 A1…），每条词条与 CEFR 包同源同 schema，供词场首页按教材下载学习。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。`,
       },
       {
         id: 'carryword/english-vocabulary',

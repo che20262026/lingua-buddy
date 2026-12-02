@@ -4,13 +4,21 @@
 
 import type { PersistedData } from '../types'
 import type { AppContextValue } from '../store/useAppStore'
-import { firstShard, findWord } from '../data/wordDecks'
+import { firstShard, findWord, DECK_META } from '../data/wordDecks'
 import { getNextWords } from '../services/wordCurator'
+import {
+  installOfflineWordSource, queryLexiconPrefix, lexiconToWordEntry, levelToDeckId,
+} from '../services/wordSourceProvider'
 import { advanceProgress, initProgress } from './wordScheduler'
 import { todayKey } from './storage'
 import { uid } from './utils'
 import type { DeckId, WordEntry, WordDailyQuota, WordError, WordSessionDraft } from '../wordLabTypes'
 import { MAX_DAILY_LIMIT } from '../wordLabTypes'
+
+/** [可测性] 词源后端注入出口：冒烟按模块加载时 service/db 是独立实例，必须从本模块注入 */
+export {
+  setOfflinePackBackend, createMemoryOfflineBackend, uninstallOfflineWordSource,
+} from '../services/wordSourceProvider'
 
 /** S0：今日剩余新词额度（跨天自动视为满额；负数按 0 处理） */
 export function remainingQuota(quota: WordDailyQuota): number {
@@ -42,6 +50,61 @@ export async function startWordSession(
   const words = await getNextWords(deckId, app.data.wordProgress, size)
   if (!words.length) {
     app.notify('这个词库的种子词都学过了，换个词库试试')
+    return
+  }
+  const draft: WordSessionDraft = {
+    deckId,
+    startedAt: Date.now(),
+    words: words.map((w) => w.word.toLowerCase()),
+    index: 0,
+    step: 'guess',
+    records: [],
+  }
+  app.update((prev) => ({
+    ...prev,
+    deckSelection: { activeDeckId: deckId, pickedAt: Date.now() },
+    wordSessionDraft: draft,
+  }))
+  app.navigate('wordSession')
+}
+
+/**
+ * [离线包 → 词场] 起一场「已下载词库包」会话。
+ * ------------------------------------------------------------------
+ * 与 startWordSession 的关键差异：**只从该包的 IndexedDB 词条取词**，
+ * 不再走 firstShard 里的内置种子；因此点击「开始学习」拿到的一定是包里的新词。
+ * 词条仍映射为既有 WordEntry（tags[0]=deckId），五步状态机 / SM-2 / S0 额度全部复用。
+ */
+export async function startPackSession(
+  app: Pick<AppContextValue, 'data' | 'update' | 'navigate' | 'notify'>,
+  pack: { id: string; lang: 'en' | 'ru'; level: string; legacyDeck?: string },
+): Promise<void> {
+  const remaining = remainingQuota(app.data.wordDailyQuota)
+  if (remaining <= 0) {
+    app.notify('今日新词额度已用完，明天再来；现在可以复习到期词')
+    return
+  }
+  // 让本包词条进入 firstShard：WordSession 的 lookupInDeck / buildChoices 都走它
+  await installOfflineWordSource()
+  const entries = await queryLexiconPrefix('', pack.lang, 100000)
+  const own = entries.filter((e) => e.packId === pack.id)
+  const legacyDeck = pack.legacyDeck as DeckId | undefined
+  const deckId: DeckId = legacyDeck && DECK_META[legacyDeck]
+    ? legacyDeck
+    : levelToDeckId(pack.lang, pack.level)
+  const learned = new Set(Object.keys(app.data.wordProgress.words))
+  const seen = new Set<string>()
+  const words: WordEntry[] = []
+  for (const e of own) {
+    const w = lexiconToWordEntry(e, deckId)
+    const key = w.word.toLowerCase()
+    if (learned.has(key) || seen.has(key)) continue
+    seen.add(key)
+    words.push(w)
+    if (words.length >= Math.min(SESSION_SIZE, remaining)) break
+  }
+  if (!words.length) {
+    app.notify('这个词库包里的词都学过了，换个词库包试试')
     return
   }
   const draft: WordSessionDraft = {

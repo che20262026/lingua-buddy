@@ -14,7 +14,9 @@
  * [可测性] 转发库层注入出口：冒烟分别 loadModule 时，本模块 import 的 db
  * 与外部 db 是两个实例，统一从本模块注入才能作用于 collectPackWords。
  */
-export { setOfflinePackBackend, createMemoryOfflineBackend } from '../lib/offlinePackDb'
+export {
+  setOfflinePackBackend, createMemoryOfflineBackend, queryLexiconPrefix,
+} from '../lib/offlinePackDb'
 export { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'
 
 import { setDeckExtraWords, clearDeckExtraWords, firstShard } from '../data/wordDecks'

@@ -305,19 +305,24 @@ export async function downloadPackBytes(
   return { bytes: parts, resumed }
 }
 
-/** 校验失败重下一次；仍失败返回 CHECKSUM_FAILED */
+/** gzip 魔数：服务器若声明 Content-Encoding:gzip，fetch 拿到的是已解压的 JSONL 明文 */
+const isGzipBytes = (b: Uint8Array): boolean => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b
+
+/** 校验失败重下一次；仍失败返回 CHECKSUM_FAILED。expectedHash 为空表示旧 manifest 无原文哈希，跳过校验 */
 export async function verifyOrRedownload(
   item: PackManifestItem,
   bytes: Uint8Array,
   signal?: AbortSignal,
+  expectedHash: string | undefined = item.sha256,
 ): Promise<{ ok: boolean; bytes: Uint8Array; retried: boolean }> {
+  if (!expectedHash) return { ok: true, bytes, retried: false }
   const hash = await hasher()(bytes)
-  if (hash === item.sha256) return { ok: true, bytes, retried: false }
+  if (hash === expectedHash) return { ok: true, bytes, retried: false }
   // 第一次校验失败：完整重下一次（不自动第三次）
   telemetry.checksumRetries += 1
   const again = await fetcher()(packUrl(item), { signal })
   const hash2 = await hasher()(again.bytes)
-  return { ok: hash2 === item.sha256, bytes: again.bytes, retried: true }
+  return { ok: hash2 === expectedHash, bytes: again.bytes, retried: true }
 }
 
 /** 批量写词条：每批 500 条，避免在 UI 线程产生长事务 */
@@ -403,10 +408,14 @@ const realService: OfflinePackService = {
       }
 
       report('decompressing')
-      const text = await decompressor()(bytes)
+      // 兼容两种部署：① 正常返回 gzip 字节；② 服务器自动解压后返回明文 JSONL
+      const gzipped = isGzipBytes(bytes)
+      const text = gzipped ? await decompressor()(bytes) : new TextDecoder().decode(bytes)
 
       report('verifying')
-      const verified = await verifyOrRedownload(item, bytes, controller.signal)
+      const verified = await verifyOrRedownload(
+        item, bytes, controller.signal, gzipped ? item.sha256 : item.rawSha256,
+      )
       if (!verified.ok) {
         await putPack({
           id: packId, lang: item.lang, level: item.level, count: item.count, file: item.file,

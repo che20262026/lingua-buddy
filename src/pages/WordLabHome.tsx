@@ -4,7 +4,8 @@ import { dueWords, wordLabStats } from '../lib/wordScheduler'
 import { remainingQuota, startWordSession, SESSION_SIZE } from '../lib/wordLabFlow'
 import { DECK_IDS, DECK_META, firstShard } from '../data/wordDecks'
 import { installOfflineWordSource } from '../services/wordSourceProvider'
-import { Card, Chip, EmptyState, Icon, ProgressBar, ProgressRing, SectionTitle } from '../components/ui'
+import { WordPackLibrary } from '../components/WordPackLibrary'
+import { Card, Chip, EmptyState, Icon, ProgressRing, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
 
@@ -121,7 +122,7 @@ export function WordLabHome() {
           {/* ② 当前词库 */}
           <section className="flex min-w-0 flex-col rounded-3xl bg-white p-3 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <p className="truncate text-sm font-black text-ink">当前词库</p>
+              <p className="truncate text-sm font-black text-ink">我的当前词库</p>
               {meta && <Chip tone="brand">{meta.emblem} {meta.name}</Chip>}
             </div>
 
@@ -153,8 +154,9 @@ export function WordLabHome() {
                     className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
                     <Icon name="book" size={14} />换词库
                   </button>
-                  {/* [阶段 4/5] 离线词库入口：耗尽时可下载对应等级包继续学，不新增底栏 */}
-                  <button type="button" data-testid="wordlab-offline-pack-entry" onClick={() => app.navigate('query')}
+                  {/* [包体系] 就地滚到本页「在线扩展词库包」，不再跳走；不新增底栏 */}
+                  <button type="button" data-testid="wordlab-offline-pack-entry"
+                    onClick={() => document.getElementById('wordpack-zone')?.scrollIntoView?.({ behavior: 'smooth' })}
                     className="inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-bold text-brand-600 transition hover:text-brand-700">
                     <Icon name="download" size={14} />离线词库
                   </button>
@@ -167,6 +169,11 @@ export function WordLabHome() {
               </div>
             )}
           </section>
+        </div>
+
+        {/* 区域二：在线扩展词库包（动态 manifest + 下载/进度/开始学习） */}
+        <div id="wordpack-zone">
+          <WordPackLibrary lang={currentLang} />
         </div>
 
         {/* 改动 C：五步学习法声明 —— 常量控制不渲染；文案数据在 FIVE_STEPS 中完整保留 */}

@@ -21,6 +21,21 @@ export function DeckPicker() {
 
   return (
     <div className="animate-in space-y-5">
+      {/* [迁移入口] 旧词库名原样成为可下载包；这里只做导引，真正的清单/下载/学习在词场首页 */}
+      <Card testId="deckpack-migration">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-display text-sm font-black text-ink">四级核心 / 雅思 5.5 已升级为离线词库包</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              下面的内置种子词库保留已学进度；想学真实全量词条，去词场首页下载对应词库包，下载后点「开始学习」直接从包里取词。
+            </p>
+          </div>
+          <button type="button" data-testid="deckpack-migration-entry" onClick={() => app.navigate('wordLab')}
+            className="btn-primary !py-2 !text-[11px]">
+            <Icon name="download" size={13} />去下载词库包
+          </button>
+        </div>
+      </Card>
       <Card>
         <SectionTitle title="挑一个词库" subtitle="7 个分级词库，按分片加载；换库不会丢失已学词进度。"
           right={<Chip tone={quotaFull ? 'sun' : 'mint'}>{quotaFull ? '今日新词已满' : `今日还可学 ${remaining} 个`}</Chip>} />

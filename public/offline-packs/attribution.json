@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-30T14:08:49.505Z",
+  "generatedAt": "2026-12-02T00:35:19.571Z",
   "sources": [
     {
       "id": "designfuchen/word-atlas",
@@ -17,7 +17,7 @@
       "url": "local://src/data/wordDecks/",
       "license": "self-authored",
       "licenseUrl": "",
-      "modifications": "补缺源：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 174 条，跳过 305 条。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。"
+      "modifications": "补缺源 + 老词库专属包：7 个英语 CEFR/雅思分级词库与俄语 A1/A2（含 RU_A1_EXTRA/RU_A2_EXTRA）按词条自带 cefr/level 归档，仅在 word-atlas 无同形词时写入；tags 带 legacy:<deckId> 便于溯源。本次补入 174 条，跳过 305 条；另外按旧界面名称原样生成 9 个策展包（四级核心 / 雅思 5.5 / 俄语 A1…），每条词条与 CEFR 包同源同 schema，供词场首页按教材下载学习。china_track 两个场景表达包不纳入（整句口语不是单词，不进拼写闭环）。"
     },
     {
       "id": "carryword/english-vocabulary",
