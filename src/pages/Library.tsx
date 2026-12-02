@@ -436,8 +436,6 @@ export function Library() {
               </div>
             )}
           </section>
-
-          {levelPool}
         </div>
       )}
 

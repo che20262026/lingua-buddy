@@ -3664,6 +3664,31 @@ window.__mountStep = (el, entry) => {
   assert(!!document.querySelector('[data-testid="level-panel-reading"]')
     && document.querySelector('[data-testid="level-label-reading"]').textContent.includes('当前等级：B1（推荐）'),
   '阅读列表页顶部展示当前等级标签（验收 1）')
+  // [书架 UI 精简] 首页只保留头条 + 内置书单，分级推荐板块收进「分级阅读」Tab
+  assert(!document.querySelector('[data-testid="level-item-read-book-carol"]')
+    && bodyText().includes('内置书单')
+    && bodyText().includes('经典必读')
+    && !bodyText().includes('按等级推荐的内容')
+    && !bodyText().includes('难度依据：'),
+  '书架首页不再平铺「按等级推荐的内容 · 经典阅读」，只有头条与内置书单')
+
+  // 内置书单的进度条 / 来源 / 点击进详情链路不受删板块影响
+  const bookCardWithProgress = [...document.querySelectorAll('button')]
+    .find((b) => b.textContent.includes('来源：') && b.textContent.includes('/'))
+  assert(!!bookCardWithProgress
+    && bookCardWithProgress.textContent.includes('来源：')
+    && /\d+\/\d+/.test(bookCardWithProgress.textContent || ''),
+  '内置书单书卡仍展示来源与「已读/总章」进度')
+  fire(bookCardWithProgress)
+  await tick(220)
+  assert(!!document.querySelector('[data-testid="app-back"]')
+    && !bodyText().includes('按等级推荐的内容'),
+  '点击内置书单仍正常进入书籍详情，未串回被删板块')
+  fire(document.querySelector('[data-testid="app-back"]'))
+  await tick(220)
+
+  clickExact('分级阅读', '切到分级阅读 Tab 查看分级内容池')
+  await tick(200)
   assert(!!document.querySelector('[data-testid="level-item-read-book-carol"]'),
     '默认显示 B1 内容；分组内容池由统一服务提供')
   fire(document.querySelector('[data-testid="level-toggle-reading"]'))
