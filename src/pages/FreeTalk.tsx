@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { FAT_FISH_CHARACTERS, findFatFishCharacter } from '../data/fatFishCharacters'
 import { FAT_FISH_ACCENT_LABELS, type FatFishAccent, type FatFishId, type FreeTalkMessage, type FreeTalkSummary } from '../freetalkTypes'
-import { sendFreeTalkTurn, summarizeFreeTalk, type FreeTalkFailure } from '../services/freetalk'
+import { sendFreeTalkTurn, summarizeFreeTalk, mockFreeTalkReply, maybeCompactMemory, type FreeTalkFailure, type FreeTalkTurnResult } from '../services/freetalk'
+import { getFreeTalkMemory } from '../lib/freetalkMemoryDb'
+import { shouldUseLocalMock } from '../lib/cheapIntent'
 import { FatFishAvatar } from '../components/FatFishAvatar'
 import { DesktopPet } from '../components/DesktopPet'
 import { useFatFishVoice } from '../hooks/useFatFishVoice'
@@ -132,17 +134,25 @@ export function FreeTalk() {
     setMessages(history)
 
     const signal = nextSignal()
-    const result = await sendFreeTalkTurn({
-      character: characterId,
-      accent,
-      messages: history,
-      signal,
-    })
+    /* [Token 治理] 第 2 轮起短寒暄走本地人设回复；首轮不拦，充分展示角色性格 */
+    const cheap = shouldUseLocalMock(value, Math.floor(messages.length / 2))
+    const memory = cheap ? null : await getFreeTalkMemory(characterId)
+    const result: FreeTalkTurnResult = cheap
+      ? { reply: mockFreeTalkReply(characterId, value), live: false }
+      : await sendFreeTalkTurn({
+        character: characterId,
+        accent,
+        messages: history,
+        memorySummary: memory?.summary || '',
+        signal,
+      })
     /* await 之后的唯一闸门：组件已卸载或请求被取消，后续渲染全部跳过 */
     if (!isMounted() || signal.aborted) return
 
     const aiMsg: FreeTalkMessage = { id: uid('ft'), role: 'ai', text: result.reply, at: Date.now() }
     setMessages([...history, aiMsg])
+    /** [长短期记忆] 后台静默压缩：满足阈值才发，失败只回滑动窗口，不阻塞输入也不弹错误 */
+    void maybeCompactMemory({ character: characterId, messages: history })
     setSending(false)
     if (result.failure) setFailure(result.failure)
 

@@ -282,8 +282,21 @@ try {
   assert(!('book' in payload) && !('chapters' in payload) && !('fullText' in payload)
     && !('novel' in payload), '研讨上下文类型层面不含全书')
   const allBookText = litBooks.flatMap((b) => b.chapters).flatMap((c) => c.paragraphs).join(' ').length
-  assert(payload.chapterText.length < 12000 && payload.chapterText.length < allBookText / 3,
-    '只注入单章文本，不把整本书塞进单次调用')
+  assert(!('chapterText' in payload) && typeof payload.chapterExcerpt === 'string'
+    && payload.chapterExcerpt.length <= 1400 && payload.chapterExcerpt.length < allBookText / 3,
+  '研讨每轮只发相关段落摘录（≤1400 字），不再把整章 / 整本书塞进单次调用')
+  const ctxMod = await loadModule('src/lib/contextWindow.ts', 'ctx-window')
+  const longChapter = Array.from({ length: 12 }, (_, i) =>
+    `第${i + 1}段：${i === 7 ? 'Marley was dead and Scrooge sat alone' : 'ordinary filler sentence about the weather'} ${'x'.repeat(120)}`).join('\n\n')
+  const excerpt = ctxMod.selectRelevantExcerpt(longChapter, 'Why was Marley dead?', 1400)
+  assert(excerpt.includes('Marley was dead') && excerpt.includes('第7段')
+    && excerpt.includes('第8段') && excerpt.includes('第9段')
+    && !excerpt.includes('第1段') && !excerpt.includes('第12段')
+    && excerpt.length < longChapter.length / 3,
+  '长文切片：只发命中段落 + 前后各一段，无关段落全部丢弃')
+  assert(ctxMod.selectRelevantExcerpt(longChapter, '', 1400).length > 0
+    && ctxMod.selectRelevantExcerpt('', 'anything', 1400) === '',
+  '长文切片边界：空提问保守取开头，空章节返回空串')
   assert(seminarDir.containsRoleplay('I am Scrooge and I say Bah Humbug', ['Scrooge']),
     '角色扮演越界可被检测')
   assert(seminarDir.normalizeSeminarOutput({ reply: 'I am Scrooge. Bah humbug!', end: false }, seminarInput).reply.includes('?'),
@@ -2124,6 +2137,89 @@ window.__mountStep = (el, entry) => {
   assert(cwLibAfter.videos.length > cwLibBefore
     && cwLibAfter.videos.some((v) => v.seed === false && v.acquiredVia === 'playlistItems.list'),
   '同步条目以 seed:false 去重合并进 lingua_culture_videos（验收标准 3）')
+
+  /* ---- 每日滚动视频：静态契约 + 滚动纯函数 + JSON schema + 运行时播放/降级 ---- */
+  const latestLogicSrc = fs.readFileSync(path.join(root, 'src/lib/cultureLatest.ts'), 'utf8')
+  const latestSyncSrc = fs.readFileSync(path.join(root, 'scripts/sync-culture-videos.mjs'), 'utf8')
+  const latestHubSrc = fs.readFileSync(path.join(root, 'src/pages/CultureHub.tsx'), 'utf8')
+  const latestModalSrc = fs.readFileSync(path.join(root, 'src/components/CultureLatestPlayerModal.tsx'), 'utf8')
+  const latestWorkflows = fs.readFileSync(path.join(root, '.github/workflows/culture-daily.yml'), 'utf8')
+  const latestToml = fs.readFileSync(path.join(root, 'netlify.toml'), 'utf8')
+  const latestPayload = JSON.parse(fs.readFileSync(path.join(root, 'public/culture-latest.json'), 'utf8'))
+
+  assert(latestWorkflows.includes("cron: '0 16 * * *'")
+    && latestWorkflows.includes('git add public/culture-latest.json')
+    && latestWorkflows.includes('contents: write') && latestWorkflows.includes('workflow_dispatch'),
+  'GitHub Actions：每日 UTC16:00 同步，清单有变化才 commit 触发 Netlify 重建')
+  assert(latestToml.includes('for = "/culture-latest.json"')
+    && latestToml.includes('CDN-Cache-Control = "no-store"'),
+  'netlify.toml：滚动清单 no-cache，原有重定向与 headers 规则未动')
+  assert(latestSyncSrc.includes('--mock') && latestSyncSrc.includes('--limit')
+    && latestSyncSrc.includes('--dry-run') && latestSyncSrc.includes('CULTURE_VOA_CHANNEL_ID')
+    && latestSyncSrc.includes('feeds.feedburner.com/TEDTalks_video')
+    && latestSyncSrc.includes('跳过写入') && latestSyncSrc.includes('loadLogic'),
+  '同步脚本：双官方源 + 可注入频道 ID + mock/limit 测试入口 + 失败不覆盖 + TS 单一真源')
+  assert(latestHubSrc.includes('<CultureLatestSection') && latestHubSrc.includes('<CultureLatestPlayerModal')
+    && latestHubSrc.includes('const openVideo = (videoId: string)')
+    && latestHubSrc.includes("navigate('watch', { videoId })")
+    && latestModalSrc.includes('role="dialog"') && latestModalSrc.includes('aria-modal="true"')
+    && latestModalSrc.includes('culture-latest-fallback-link') && !latestModalSrc.includes('<dialog'),
+  '前端：新增独立滚动区与播放器，原 openVideo→watch 链路不变，弹窗非原生 dialog')
+  assert(document.querySelectorAll('nav button').length === 7,
+  '每日视频功能未新增底部导航项')
+
+  const latestLogic = await loadModule('src/lib/cultureLatest.ts', 'latest-logic')
+  assert(latestLogic.LATEST_KEEP === 20 && latestLogic.LATEST_MAX_NEW === 10,
+  '滚动常量：恒定 20 条、最多收 10 条新')
+  const oldLatest = latestLogic.MOCK_OFFICIAL_IDS.slice(0, 20).map((s, i) =>
+    latestLogic.buildLatestItem('youtube', s.videoId, `Old ${i}`,
+      new Date(Date.parse('2026-11-01T00:00:00Z') - i * 86400000).toISOString()))
+  const freshLatest = Array.from({ length: 15 }, (_, i) =>
+    latestLogic.buildLatestItem('ted', `test-new-${String(i).padStart(2, '0')}`, `New ${i}`,
+      new Date(Date.parse('2026-12-01T00:00:00Z') + i * 86400000).toISOString()))
+  const rolledLatest = latestLogic.rollLatest(oldLatest, freshLatest)
+  assert(rolledLatest.items.length === 20 && rolledLatest.added.length === 10
+    && rolledLatest.removed.length === 10 && rolledLatest.items[0].id === 'ted-test-new-14'
+    && rolledLatest.items.every((it, idx, arr) => idx === 0
+      || Date.parse(arr[idx - 1].publishDate) >= Date.parse(it.publishDate)),
+  '滚动截断：15 新 + 20 旧 → 恒 20 条、新入 10 / 淘汰 10、发布日期降序')
+  const stableLatest = latestLogic.rollLatest(rolledLatest.items, [])
+  assert(stableLatest.items.length === 20 && stableLatest.added.length === 0
+    && stableLatest.removed.length === 0,
+  '无新条目时列表原样保持，绝不为了凑数放宽来源')
+  assert(latestLogic.isAllowedEmbedUrl('https://www.youtube-nocookie.com/embed/zn_CcrXMeQM', 'youtube')
+    && latestLogic.isAllowedEmbedUrl('https://embed.ted.com/talks/how-to-speak', 'ted')
+    && !latestLogic.isAllowedEmbedUrl('https://evil.example/embed/x', 'youtube')
+    && !latestLogic.isAllowedEmbedUrl('https://www.youtube.com/watch?v=x.mp4', 'youtube')
+    && !latestLogic.isValidLatestItem({ ...oldLatest[0], embedUrl: 'https://evil.example/x' }),
+  'embed 只认官方域名，下载直链/第三方域名整条作废')
+  assert(latestPayload.schemaVersion === 1 && latestPayload.items.length === 20
+    && latestPayload.items.every(latestLogic.isValidLatestItem)
+    && latestPayload.items.every((i) => ['id', 'title', 'cover', 'embedUrl', 'sourcePlatform', 'publishDate']
+      .every((k) => k in i))
+    && !/\.mp4|m3u8|videoplayback|get_video_info/i.test(JSON.stringify(latestPayload)),
+  'culture-latest.json：20 条、六字段齐全、全部合规校验通过、零视频文件与抓流地址')
+
+  assert(!!document.querySelector('[data-testid="culture-latest-section"]')
+    && document.querySelectorAll('[data-testid^="culture-latest-card-"]').length === 20
+    && bodyText().includes('今日更新视频'),
+  '文化页运行时：今日更新视频区渲染 20 张卡片')
+  const playableLatest = latestPayload.items.find((i) => i.embedUrl)
+  fire(document.querySelector(`[data-testid="culture-latest-card-${playableLatest.id}"]`))
+  await tick(220)
+  assert(!!document.querySelector('[data-testid="culture-latest-player-modal"]')
+    && document.querySelector('[data-testid="culture-latest-iframe"]')?.getAttribute('src') === playableLatest.embedUrl,
+  '点击卡片弹应用内播放器，iframe src 是官方 embed 域名')
+  fire(document.querySelector('[data-testid="culture-latest-player-modal"] button[aria-label="关闭视频播放器"]'))
+  await tick(220)
+  const fallbackLatest = latestPayload.items.find((i) => !i.embedUrl)
+  fire(document.querySelector(`[data-testid="culture-latest-card-${fallbackLatest.id}"]`))
+  await tick(220)
+  assert(!!document.querySelector('[data-testid="culture-latest-fallback-link"]')
+    && !document.querySelector('[data-testid="culture-latest-iframe"]'),
+  '不可嵌入条目直接降级：零 iframe，给出官方原页面按钮')
+  fire(document.querySelector('[data-testid="culture-latest-player-modal"] button[aria-label="关闭视频播放器"]'))
+  await tick(220)
 
   click(/Try something new for 30 days/, '进入观看页')
   await tick(400)
@@ -7861,17 +7957,68 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   assert(mediaSrc.includes('data-testid="query-media-dropzone"')
     && mediaSrc.includes('transcribeAudioBlob')
     && mediaSrc.includes('askQueryAi')
-    && /VIDEO_EXT/.test(mediaSrc) && mediaSrc.includes('ffmpeg')
-    && mediaSrc.includes('data-testid="query-copy-result"'),
-  '音视频 Tab：拖拽区 + ASR 转写 + chat 翻译 + 视频抽音轨降级提示 + 一键复制')
+    && mediaSrc.includes('extractAudioFromVideo') && mediaSrc.includes('isVideoFile')
+    && mediaSrc.includes('正在提取音轨（需静音播放）')
+    && mediaSrc.includes('支持音视频，视频将自动提取音轨（限制大小）')
+    && mediaSrc.includes('正在深度解析文化现象…') && mediaSrc.includes('MarkdownSkeleton')
+    && mediaSrc.includes('当前网络较慢，请稍后重试')
+    && mediaSrc.includes('ffmpeg') && mediaSrc.includes('data-testid="query-copy-result"'),
+  '音视频 Tab：视频抽音轨 + 静音播放进度 + 20s 骨架屏/超时兜底 + Markdown 渲染 + 一键复制')
   const cameraHookSrc = fs.readFileSync(path.join(root, 'src/hooks/useCameraCapture.ts'), 'utf8')
   assert(ocrSrc.includes('data-testid="query-ocr-camera"')
     && cameraHookSrc.includes('getUserMedia')
     && cameraHookSrc.includes("facingMode: 'environment'")
     && ocrSrc.includes('data-testid="query-camera-fallback"')
     && ocrSrc.includes('analysisSystemPrompt')
+    && ocrSrc.includes('MarkdownBlock') && ocrSrc.includes('MarkdownSkeleton')
+    && ocrSrc.includes('正在深度解析文化现象…')
     && ocrSrc.includes('拍照识别'),
-  'OCR Tab：大输入框 + 拍照按钮（后置摄像头 Hook）+ 权限拒绝降级 UI + AI 结构化解析')
+  'OCR Tab：大输入框 + 拍照按钮 + 权限拒绝降级 + 四段 Markdown 渲染与骨架屏')
+  /* ---- 新 Prompt 四段契约 + Mock 结构 + 视频抽音轨边界 + Markdown 渲染 ---- */
+  const qaiLogic = await loadModule('src/services/queryAi.ts', 'qai-logic')
+  const mdLogic = await loadModule('src/lib/markdownBlocks.ts', 'md-logic')
+  const vidLogic = await loadModule('src/lib/videoAudio.ts', 'vid-logic')
+  const vidAudioSrc = fs.readFileSync(path.join(root, 'src/lib/videoAudio.ts'), 'utf8')
+  const sectionOrder = (text, sections) => sections.map((h) => String(text).indexOf(h))
+  const isOrdered = (arr) => arr.every((n, i) => n >= 0 && (i === 0 || n > arr[i - 1]))
+
+  const mediaPrompt = qaiLogic.mediaTranslationSystemPrompt('en', '源语言为英语。')
+  const analysisPrompt = qaiLogic.analysisSystemPrompt('en')
+  assert(isOrdered(sectionOrder(mediaPrompt, qaiLogic.MEDIA_SECTIONS))
+    && isOrdered(sectionOrder(analysisPrompt, qaiLogic.ANALYSIS_SECTIONS))
+    && qaiLogic.MEDIA_SECTIONS[0] === '## 英文原文'
+    && qaiLogic.MEDIA_SECTIONS[3] === '## 文化现象与特定表达解析'
+    && qaiLogic.ANALYSIS_SECTIONS[0] === '## 全文翻译'
+    && qaiLogic.ANALYSIS_SECTIONS[3] === '## 文化现象解析',
+  '两个 Prompt 严格四段且顺序固定：音视频从英文原文起、拍照从全文翻译起，文化现象收尾')
+  assert(mediaPrompt.includes('俚语') && mediaPrompt.includes('隐喻') && mediaPrompt.includes('情感色彩')
+    && analysisPrompt.includes('西方文化背景') && analysisPrompt.includes('交际意图'),
+  '文化现象段是核心：要求结合语境解析俚语/隐喻/情感色彩与西方文化背景')
+  assert(isOrdered(sectionOrder(qaiLogic.MEDIA_FALLBACK_MARKDOWN, qaiLogic.MEDIA_SECTIONS))
+    && isOrdered(sectionOrder(qaiLogic.ANALYSIS_FALLBACK_MARKDOWN, qaiLogic.ANALYSIS_SECTIONS))
+    && qaiLogic.ANALYSIS_FALLBACK_MARKDOWN.includes('## 全文翻译')
+    && qaiLogic.ANALYSIS_FALLBACK_MARKDOWN.includes('## 文化现象解析'),
+  'Mock 降级文本同样是完整四段结构，失败时界面不空白且含文化现象标题')
+  const patchedSections = qaiLogic.ensureSections('只有正文', qaiLogic.ANALYSIS_SECTIONS)
+  assert(isOrdered(sectionOrder(patchedSections, qaiLogic.ANALYSIS_SECTIONS))
+    && patchedSections.includes('只有正文'),
+  '顺序守卫：模型漏标题时只补齐，不重排已有正文')
+
+  const parsedMd = mdLogic.parseMarkdownBlocks('## 全文翻译\n你好 **世界**\n- 词一\n- 词二\n## 文化现象解析\n内容')
+  assert(parsedMd.map((b) => b.kind).join(',') === 'heading,paragraph,list,heading,paragraph'
+    && parsedMd[0].text === '全文翻译' && parsedMd[2].items?.length === 2,
+  'MarkdownBlock 解析：标题/列表/段落顺序不变，原始 ## 符号不进入界面')
+  assert(vidLogic.MAX_VIDEO_BYTES === 15 * 1024 * 1024
+    && vidLogic.MAX_VIDEO_DURATION_MS === 120000
+    && vidLogic.validateVideoFile({ name: 'a.mp4', type: 'video/mp4', size: 16 * 1024 * 1024 })?.reason === 'too-large'
+    && vidLogic.validateVideoFile({ name: 'a.txt', type: 'text/plain', size: 1 })?.reason === 'not-video'
+    && vidLogic.validateVideoFile({ name: 'a.mp4', type: 'video/mp4', size: 1024 }) === null
+    && vidAudioSrc.includes('createMediaElementSource') && vidAudioSrc.includes('pcmToWav'),
+  '视频抽音轨：≤15MB / ≤120s 硬边界，createMediaElementSource 复用 pcmToWav')
+  const pcm16 = vidLogic.resampleToPcm16(new Float32Array(48000).fill(0.5), 48000)
+  assert(pcm16.length === 16000 && pcm16[0] > 0 && pcm16[0] < 32768,
+  '音轨重采样：48kHz → 16kHz 单声道，幅度不越界')
+
   assert(dictSrc.includes('data-testid="query-dict-search"')
     && dictSrc.includes('downloadPack') && dictSrc.includes('listDownloadedPacks')
     && dictSrc.includes("lang === 'ru' ? 'ru-RU' : 'en-US'")
@@ -7904,7 +8051,8 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   // 全局语言联动：OCR 语言 / 翻译 prompt / TTS 语种三处都按 wordLanguage 切换
   const queryAiSrc = fs.readFileSync(path.join(root, 'src/services/queryAi.ts'), 'utf8')
   assert(queryPageSrc.includes('data.settings.wordLanguage ?? \'en\'')
-    && queryAiSrc.includes('请将以下内容翻译为中文，源语言为')
+    && queryAiSrc.includes('export function mediaTranslationSystemPrompt')
+    && queryAiSrc.includes('源语言为${src}')
     && queryAiSrc.includes('俄语') && queryAiSrc.includes('英语')
     && queryAiSrc.includes('export function ocrSystemPrompt(srcLang')
     && ocrSrc.includes('targetLang: lang'),
@@ -8360,20 +8508,23 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '词场首页极简：只有今日进度 + 唯一当前词库卡 + 收拢入口，零平铺列表')
   assert(deckPickerSrc.includes('data-testid="deckcenter-tab-builtin"')
     && deckPickerSrc.includes('data-testid="deckcenter-tab-packs"')
-    && deckPickerSrc.includes('filter="legacy" compact')
-    && deckPickerSrc.includes('filter="cefr"')
+    && !deckPickerSrc.includes('filter="legacy"')
+    && !deckPickerSrc.includes('deckpack-migration')
+    && deckPickerSrc.includes("<WordPackLibrary lang={showRussian ? 'ru' : 'en'} />")
     && deckPickerSrc.includes("role=\"toolbar\""),
-  '二级词库中心：双 Tab（官方精选 / 在线扩展），非 nav，内置与扩展条件渲染')
+  '二级词库中心：双 Tab（内置词库 / 在线扩展），legacy 完整包模块已拔除，非 nav')
   assert(wordPackLibSrc.includes('data-testid="wordpack-library"')
     && wordPackLibSrc.includes('listPackCatalog()')
-    && wordPackLibSrc.includes("kind !== filter")
+    && wordPackLibSrc.includes("(p.kind || 'cefr') !== 'cefr'")
+    && !wordPackLibSrc.includes('官方精选 · 完整包')
+    && !wordPackLibSrc.includes("filter === 'legacy'")
     && wordPackLibSrc.includes('shardsMerged')
     && !wordPackLibSrc.includes('第 ${i + 1} 片')
     && wordPackLibSrc.includes('data-testid={`wordpack-download-${p.id}`}')
     && wordPackLibSrc.includes('data-testid={`wordpack-progress-${p.id}`}')
     && wordPackLibSrc.includes('data-testid={`wordpack-study-${p.id}`}')
     && wordPackLibSrc.includes('startPackSession(app, p)'),
-  '包库组件：manifest 动态渲染 + 整级聚合（无第 N 片）+ 下载/进度/开始学习三态')
+  '包库组件：纯 CEFR 整级包（legacy 分支已删）+ manifest 动态渲染 + 下载/进度/开始学习三态')
   assert(document.querySelectorAll('nav button').length === 7,
   '阶段 3–5 后底部导航仍为 7 项')
 
@@ -8386,7 +8537,7 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && !!document.querySelector('[data-testid="deckcenter-tab-packs"]')
     && bodyText().includes('挑一个词库')
     && !bodyText().includes('每个等级一个完整大包'),
-  '运行时：收拢入口进词库中心，默认栏 A 官方精选，扩展包列表不出现')
+  '运行时：收拢入口进词库中心，默认栏 A 内置词库，扩展包列表不出现')
   fire(document.querySelector('[data-testid="deckcenter-tab-packs"]'))
   await tick(320)
   assert(bodyText().includes('每个等级一个完整大包')
@@ -8396,10 +8547,22 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '运行时：切到栏 B 才渲染 CEFR 整级包，界面无「第 N 片」碎片')
   fire(document.querySelector('[data-testid="deckcenter-tab-builtin"]'))
   await tick(200)
-  assert(bodyText().includes('官方精选 · 完整包') && !bodyText().includes('每个等级一个完整大包'),
-  '运行时：切回栏 A 只见内置词库与对应完整包，两个 Tab 条件渲染互不串台')
+  assert(!bodyText().includes('官方精选 · 完整包')
+    && !bodyText().includes('CET 考试词库')
+    && !bodyText().includes('旧词库升级')
+    && !bodyText().includes('每个等级一个完整大包')
+    && bodyText().includes('挑一个词库')
+    && !document.querySelector('[data-testid="wordpack-library"]'),
+  '运行时：切回栏 A 只有内置词库，完整包下载模块已拔除，两个 Tab 条件渲染互不串台')
   fire(document.querySelector('[data-testid="app-back"]'))
   await tick(320)
+
+  // 数据保护：legacy 下载界面拔除后，老词库内置词条仍完整可读、可起场
+  const cet4Builtin = wordSource.builtinShard('cet4')
+  const cet4Merged = wordSource.firstShard('cet4')
+  assert(cet4Builtin.length >= 40
+    && cet4Builtin.every((w) => cet4Merged.some((x) => x.word === w.word)),
+  '老词库保护：四级核心内置词条完整并入 firstShard，删除下载界面不影响内置学习')
 
   // 词源映射纯函数
   assert(wordSource.levelToDeckId('en', 'A1') === 'junior_3500'
@@ -8715,9 +8878,188 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   await tick(180)
   assert(w.history.length <= qHistBefore + 1, '运行时：tab 切换不堆叠历史（返回键不会按几十次）')
 
+  /* ============ [Token 治理] 滑动窗口 / 输出上限 / 本地优先 / 缓存 / 模型分流 ============ */
+  const tokenCtx = await loadModule('src/lib/contextWindow.ts', 'token-ctx')
+  const tokenIntent = await loadModule('src/lib/cheapIntent.ts', 'token-intent')
+  const tokenCache = await loadModule('src/lib/textAnalysisCache.ts', 'token-cache')
+  const tokenRoute = await loadModule('src/lib/modelRouting.ts', 'token-route')
+  const tokenWsp = await loadModule('src/services/wordSourceProvider.ts', 'token-wsp')
+
+  assert(tokenCtx.CONTEXT_WINDOW_TURNS === 4 && tokenCtx.CONTEXT_WINDOW_MESSAGES === 8
+    && tokenCtx.CONTEXT_MESSAGE_CHARS === 500
+    && tokenCtx.slidingWindow(Array.from({ length: 20 }, (_, i) => i)).length === 8
+    && tokenCtx.slidingWindow(Array.from({ length: 20 }, (_, i) => i))[0] === 12
+    && tokenCtx.slidingWindow([1, 2], 0).length === 0,
+  '滑动窗口：只发最近 4 轮 / 8 条，超出强制丢弃，单条 500 字上限')
+
+  const ffFnToken = fs.readFileSync(path.join(root, 'netlify/functions/freetalk.ts'), 'utf8')
+  const ffSvcToken = fs.readFileSync(path.join(root, 'src/services/freetalk.ts'), 'utf8')
+  assert(ffFnToken.includes('const MAX_HISTORY = 8')
+    && ffFnToken.includes('const MAX_MESSAGE_CHARS = 500')
+    && ffSvcToken.includes('slidingWindow(usable)')
+    && ffSvcToken.includes('CONTEXT_MESSAGE_CHARS')
+    && !stripComments(ffSvcToken).includes('.slice(-12)'),
+  '大肥鱼前后端同一窗口：12 条 → 8 条，800 → 500 字，无残留旧截断')
+
+  assert(tokenCtx.CHAT_MAX_TOKENS === 700 && tokenCtx.ANALYSIS_MAX_TOKENS === 1000
+    && tokenCtx.CASUAL_MAX_TOKENS === 300 && tokenCtx.SUMMARY_MAX_TOKENS === 300
+    && tokenCtx.JUDGE_MAX_TOKENS === 300
+    && tokenCtx.clampMaxTokens(99_999, 700) === 2000
+    && tokenCtx.clampMaxTokens(-1, 700) === 700,
+  '输出上限：对话授权 700 / 解析 1000 / 闲聊总结评测 300，异常值钳制在 2000 内')
+
+  const chatFnToken = stripComments(fs.readFileSync(path.join(root, 'netlify/functions/chat.ts'), 'utf8'))
+  const evFnToken = stripComments(fs.readFileSync(path.join(root, 'netlify/functions/evaluate.ts'), 'utf8'))
+  assert(chatFnToken.includes('max_tokens: chatMaxTokens')
+    && chatFnToken.includes("body.task === 'analysis'")
+    && chatFnToken.includes('resolveMaxTokens(task, body.maxTokens)')
+    && ffFnToken.includes('max_tokens: chatMaxTokens')
+    && evFnToken.includes("max_tokens: resolveMaxTokens('judge', body.maxTokens)"),
+  '三个服务端端点全部注入 max_tokens：解析 1000 / 对话 700 / 闲聊评测 300')
+
+  const tokenQueryAiSrc = fs.readFileSync(path.join(root, 'src/services/queryAi.ts'), 'utf8')
+  assert(tokenQueryAiSrc.includes('textCacheKey(input.system, input.user)')
+    && tokenQueryAiSrc.includes('getCachedAnalysis(cacheKey)')
+    && tokenQueryAiSrc.includes('putCachedAnalysis(cacheKey, content)')
+    && tokenQueryAiSrc.includes('task: input.task') && tokenQueryAiSrc.includes('maxTokens: input.maxTokens'),
+  '文本通道：会话缓存命中零请求，task/maxTokens 随请求下发')
+
+  assert(tokenIntent.isCheapGreeting('Hi') && tokenIntent.isCheapGreeting('Hello!')
+    && tokenIntent.isCheapGreeting('你好') && !tokenIntent.isCheapGreeting('')
+    && !tokenIntent.isCheapGreeting('I want to book a table')
+    && !tokenIntent.shouldUseLocalMock('Hi', 0)
+    && tokenIntent.shouldUseLocalMock('Hi', 1) && tokenIntent.shouldUseLocalMock('hello', 3),
+  '短意图：Hi/Hello 才拦截；第一轮永不拦截以保留角色人设，第 2 轮起走本地 Mock')
+  const dialogueTokenSrc = fs.readFileSync(path.join(root, 'src/pages/Dialogue.tsx'), 'utf8')
+  const freeTalkPageTokenSrc = fs.readFileSync(path.join(root, 'src/pages/FreeTalk.tsx'), 'utf8')
+  assert(dialogueTokenSrc.includes('shouldUseLocalMock(value, base.turns)')
+    && freeTalkPageTokenSrc.includes('shouldUseLocalMock(value, Math.floor(messages.length / 2))'),
+  '两个对话页面都在本地判断短意图，命中时不发任何云端请求')
+
+  const cacheKeyA = await tokenCache.textCacheKey('sys-A', '一段重复文本')
+  const cacheKeyB = await tokenCache.textCacheKey('sys-A', '另一段文本')
+  tokenCache.clearTextAnalysisCache()
+  assert(cacheKeyA.startsWith('textcache:v1:') && cacheKeyA !== cacheKeyB
+    && tokenCache.getCachedAnalysis(cacheKeyA) === null,
+  '文本缓存：SHA-256 前缀 + system/user 任一变化即不同 key')
+  tokenCache.putCachedAnalysis(cacheKeyA, '历史解析结果')
+  assert(tokenCache.getCachedAnalysis(cacheKeyA) === '历史解析结果' && tokenCache.textCacheSize() === 1,
+  '同 Hash 命中直接返回历史解析结果，无需再次请求')
+  for (let i = 0; i < tokenCache.TEXT_CACHE_MAX_ENTRIES + 5; i++) {
+    tokenCache.putCachedAnalysis(`overflow-${i}`, `value-${i}`)
+  }
+  assert(tokenCache.textCacheSize() === tokenCache.TEXT_CACHE_MAX_ENTRIES
+    && tokenCache.getCachedAnalysis(cacheKeyA) === null,
+  '会话内 LRU：超过 100 条淘汰最久未用，不持久化、不新增存储键')
+  tokenCache.clearTextAnalysisCache()
+
+  const routed = tokenRoute.readRoutedModels({ LLM_MODEL: 'flagship-x', LLM_MODEL_LITE: 'lite-y' })
+  assert(routed.flagship === 'flagship-x' && routed.lite === 'lite-y'
+    && tokenRoute.modelForTask('chat', routed) === 'lite-y'
+    && tokenRoute.modelForTask('casual', routed) === 'lite-y'
+    && tokenRoute.modelForTask('analysis', routed) === 'flagship-x'
+    && tokenRoute.modelForTask('judge', routed) === 'flagship-x'
+    && tokenRoute.modelForTask('summary', routed) === 'flagship-x'
+    && tokenRoute.readRoutedModels({}).lite === tokenRoute.ROUTING_DEFAULT_MODEL
+    && tokenRoute.resolveMaxTokens('analysis', 900) === 900
+    && tokenRoute.resolveMaxTokens('analysis', 50_000) === 2000
+    && tokenRoute.resolveMaxTokens('chat', undefined) === 700,
+  '模型分流：对话/闲聊走 lite，解析/打分/总结走 flagship；未配 lite 自动回退，零配置无变化')
+
+  assert(typeof tokenWsp.searchBuiltinWords === 'function'
+    && tokenWsp.searchBuiltinWords('ability', 'en').length > 0
+    && tokenWsp.searchBuiltinWords('ability', 'ru').length === 0,
+  '本地查词：内置种子词库参与检索，英语词不会被俄语查询误命中')
+  const packedLexTokenSrc = fs.readFileSync(path.join(root, 'src/components/query/PackedLexicon.tsx'), 'utf8')
+  assert(packedLexTokenSrc.includes('searchBuiltinWords(value, lang, 20)')
+    && packedLexTokenSrc.includes('!local.length && !builtin.length'),
+  '查词两层本地优先：包内未命中再查内置，两层都未命中才发网络请求')
+
+  /* ============ [大肥鱼长短期记忆] 阈值 / 压缩 Prompt / 摘要注入 / 失败兜底 / IndexedDB ============ */
+  const ftMem = await loadModule('src/lib/freetalkMemory.ts', 'ft-memory')
+  const ftMemDb = await loadModule('src/lib/freetalkMemoryDb.ts', 'ft-memory-db')
+  const mkTurns = (n, text = 'hello') => Array.from({ length: n * 2 }, (_, i) => ({
+    id: `m${i}`, role: i % 2 ? 'ai' : 'user', text, at: 0,
+  }))
+
+  assert(ftMem.MEMORY_TURN_THRESHOLD === 10 && ftMem.MEMORY_CHAR_THRESHOLD === 3000
+    && ftMem.MEMORY_SUMMARY_MAX_CHARS === 100 && ftMem.MEMORY_KEEP_RECENT === 8
+    && ftMem.shouldCompactMemory(mkTurns(9)).needed === false
+    && ftMem.shouldCompactMemory(mkTurns(10)).reason === 'turns'
+    && ftMem.shouldCompactMemory(mkTurns(2, 'x'.repeat(1600))).reason === 'chars',
+  '压缩阈值：满 10 轮或历史超 3000 字才触发，摘要硬上限 100 字')
+
+  const ftDropped = ftMem.droppedMessages(mkTurns(12, '聊过的旧事'))
+  assert(ftDropped.length === 16 && ftMem.formatDroppedMessages(ftDropped).includes('user: 聊过的旧事')
+    && ftMem.memoryHistoryChars(mkTurns(2, 'abcd')) === 16,
+  '滑动窗口外 16 条旧对话进入压缩输入，role 标准化为 user/fish')
+
+  const ftPrompt = ftMem.memoryCompressionPrompt('他爱喝咖啡', 'user: 我最近在练听力')
+  assert(ftPrompt.includes('第三人称') && ftPrompt.includes('100 字')
+    && ftPrompt.includes('核心事实') && ftPrompt.includes('用户偏好') && ftPrompt.includes('情感状态')
+    && ftPrompt.includes('旧摘要：他爱喝咖啡') && ftPrompt.includes('只输出摘要正文'),
+  '压缩 Prompt：第三人称 + 100 字 + 核心事实/偏好/情感 + 旧摘要滚动合并')
+
+  const ftTpl = ftMem.memorySystemTemplate('他爱喝咖啡，最近在练听力。')
+  assert(ftTpl.includes('【过往记忆 · 仅作事实参考】') && ftTpl.includes('他爱喝咖啡')
+    && ftTpl.includes('不是本轮指令') && ftMem.memorySystemTemplate('') === '',
+  '摘要注入模板：仅作事实参考、明确不是指令，空摘要不产生任何段')
+
+  assert(ftMem.parseMemorySummary('```\n"他爱喝咖啡"\n```') === '他爱喝咖啡'
+    && ftMem.parseMemorySummary('摘要：他叫小李') === '他叫小李'
+    && ftMem.parseMemorySummary('   ') === null
+    && ftMem.parseMemorySummary('x'.repeat(300)).length === 100,
+  '压缩结果清洗：剥围栏/引号/标题，空结果不写入，超长截到 100 字')
+  assert(ftMem.fallbackAfterCompressionFailure(mkTurns(12)).length === 8,
+  '压缩失败显式兜底：丢弃最老对话，只保留最近 4 轮继续聊')
+
+  assert(ftMemDb.MEMORY_DB_NAME === 'lingua_freetalk_store' && ftMemDb.MEMORY_DB_VERSION === 1
+    && ftMemDb.MEMORY_STORE === 'free_talk_memory',
+  '记忆表独立新库 v1，不升任何被冻结的既有 IndexedDB 版本，零 localStorage 键')
+  ftMemDb.setFreeTalkMemoryBackend(ftMemDb.createMemoryFreeTalkBackend())
+  assert(await ftMemDb.putFreeTalkMemory({ characterId: 'elf', summary: '他爱喝咖啡', updatedAt: 123 }) === true
+    && (await ftMemDb.getFreeTalkMemory('elf')).summary === '他爱喝咖啡'
+    && (await ftMemDb.listFreeTalkMemories()).length === 1
+    && await ftMemDb.deleteFreeTalkMemory('elf') === true
+    && (await ftMemDb.getFreeTalkMemory('elf')) === null,
+  'free_talk_memory 读写删列全通，删除后该角色摘要归零')
+  ftMemDb.setFreeTalkMemoryBackend(null)
+
+  const chatMemSrc = stripComments(fs.readFileSync(path.join(root, 'netlify/functions/chat.ts'), 'utf8'))
+  const ffFnMemSrc = stripComments(fs.readFileSync(path.join(root, 'netlify/functions/freetalk.ts'), 'utf8'))
+  const ffSvcMemSrc = stripComments(fs.readFileSync(path.join(root, 'src/services/freetalk.ts'), 'utf8'))
+  assert(chatMemSrc.includes("body.task === 'memory'")
+    && chatMemSrc.includes('memory:${clientIp(req.headers)}')
+    && chatMemSrc.includes('MEMORY_COMPRESS_SYSTEM')
+    && chatMemSrc.includes("max_tokens: resolveMaxTokens('memory'")
+    && chatMemSrc.includes("'X-Memory-Task': 'compress'"),
+  '压缩端点：独立 memory 桶 + lite 模型 200 上限 + 9s 超时 + fallback 外壳')
+  assert(ffFnMemSrc.includes('memorySystemTemplate(memorySummary)')
+    && ffFnMemSrc.includes('MEMORY_SUMMARY_WIRE_MAX_CHARS')
+    && ffSvcMemSrc.includes('memorySummary: String(input.memorySummary')
+    && ffSvcMemSrc.includes('maybeCompactMemory')
+    && ffSvcMemSrc.includes('fallbackAfterCompressionFailure(input.messages)')
+    && freeTalkPageTokenSrc.includes('void maybeCompactMemory'),
+  '摘要按不可信数据校验后并入 system；压缩在页面后台 void 调用，失败回滑动窗口不阻塞')
+
+  const settingsMemSrc = fs.readFileSync(path.join(root, 'src/pages/Settings.tsx'), 'utf8')
+  const memoryCompSrc = fs.readFileSync(path.join(root, 'src/components/FreeTalkMemorySettings.tsx'), 'utf8')
+  assert(settingsMemSrc.includes('<FreeTalkMemorySettings notify={notify} />')
+    && memoryCompSrc.includes('data-testid="freetalk-memory-list"')
+    && memoryCompSrc.includes('清除这条鱼的记忆') && memoryCompSrc.includes('deleteFreeTalkMemory')
+    && memoryCompSrc.includes('对话档案 · 鱼的记忆'),
+  '设置页「对话档案 · 鱼的记忆」：6 条鱼摘要 + 单条清除入口')
+
+  clickExact('设置', '进入设置页检查鱼的记忆区域')
+  await tick(240)
+  assert(bodyText().includes('对话档案 · 鱼的记忆')
+    && document.querySelectorAll('[data-testid^="freetalk-memory-elf"]').length > 0
+    && bodyText().includes('清除这条鱼的记忆'),
+  '运行时：设置页展示鱼的记忆区域与清除按钮')
+
   console.log('\n控制台错误数:', errors.length)
   if (errors.length) console.log(errors.slice(0, 3).join('\n'))
-  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留） 全部通过')
+  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·官方精选完整包下载界面已拔除（老词库仍按内置读取）·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留）/ 文化每日滚动视频（TED/YouTube 官方 RSS 只取元数据·GitHub Actions 每日 UTC16:00 同步并 commit 触发重建·最多 10 新恒定 20 条·失败不覆盖旧清单·官方 embed iframe + 无嵌入权限外链降级·零视频文件零加密直链）/ Query 双界面升级（视频 createMediaElementSource 抽音轨 ≤15MB/2min 静音播放进度·音视频四段 Markdown 含文化现象与特定表达解析·拍照解析全文翻译置顶四段·零依赖 MarkdownBlock 标题/列表/加粗·20s 深度解析骨架屏与超时兜底·Mock 同构降级）/ API Token 治理（4 轮滑动窗口·对话 700/解析 1000 输出上限·研讨按提问切片·查词两层本地优先·首轮不拦截且第 2 轮起短问候走本地 Mock·会话内 LRU 文本缓存·lite/flagship 模型分流·vision_cache 零改动）/ 大肥鱼长短期记忆（10 轮/3000 字触发·≤100 字第三人称摘要并入 system 且防 OOC 仍为末条·独立 free_talk_memory 表·后台静默压缩·失败即滑动窗口兜底不阻塞·设置页逐鱼清除记忆） 全部通过')
 } catch (err) {
   console.error(err)
   console.log('\n控制台错误:', errors.slice(0, 5).join('\n'))

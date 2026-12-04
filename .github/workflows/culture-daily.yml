@@ -1,0 +1,46 @@
+name: 每日文化视频同步
+
+# 每天 UTC 16:00（北京时间次日 00:00）拉取两个官方 RSS 的元数据，
+# 滚动保留最新 20 条；仅当 JSON 真的变化时才 commit，避免无意义重建。
+# 脚本内置「失败不覆盖」：源不可达时旧 JSON 原样保留，前端继续展示旧列表。
+on:
+  schedule:
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 配置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 同步官方视频元数据
+        run: node scripts/sync-culture-videos.mjs
+        env:
+          # 可选：频道 ID 变更时在此覆盖，不必改代码
+          CULTURE_VOA_CHANNEL_ID: ${{ vars.CULTURE_VOA_CHANNEL_ID }}
+
+      - name: 提交清单变更
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/culture-latest.json
+          if git diff --cached --quiet; then
+            echo "清单无变化，跳过提交与重建"
+          else
+            git commit -m "chore(culture): 每日滚动更新合规视频元数据"
+            git push
+          fi

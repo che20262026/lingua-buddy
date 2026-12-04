@@ -7,7 +7,7 @@ import { Card, Chip, Icon, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 
 /**
- * 二级「词库中心」：栏 A 官方精选（内置词库原样保留 + 可下载完整包），
+ * 二级「词库中心」：栏 A 内置词库（老词库原样保留，直接当内置读取），
  * 栏 B 在线扩展（CEFR 整级包）。条件渲染，不把另一栏塞进 DOM 冒充隐藏。
  */
 export function DeckPicker() {
@@ -36,7 +36,7 @@ export function DeckPicker() {
           <button type="button" data-testid="deckcenter-tab-builtin" aria-pressed={tab === 'builtin'}
             onClick={() => setTab('builtin')}
             className={`min-h-[44px] flex-1 rounded-xl text-[12px] font-bold transition ${tab === 'builtin' ? 'bg-brand-500 text-white' : 'text-brand-600'}`}>
-            官方精选词库
+            内置词库
           </button>
           <button type="button" data-testid="deckcenter-tab-packs" aria-pressed={tab === 'packs'}
             onClick={() => setTab('packs')}
@@ -47,20 +47,6 @@ export function DeckPicker() {
       </div>
 
       {tab === 'builtin' && (<>
-      <Card testId="deckpack-migration">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="font-display text-sm font-black text-ink">内置词库原样保留，词条一个不删</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted">
-              学内置版时会自动并入已下载包的词条（同形词条以内置版本为准）；完整包也可在本栏单独下载学习。
-            </p>
-          </div>
-          <button type="button" data-testid="deckpack-migration-entry" onClick={() => setTab('packs')}
-            className="btn-primary !py-2 !text-[11px]">
-            <Icon name="download" size={13} />看扩展包
-          </button>
-        </div>
-      </Card>
       <Card>
         <SectionTitle title="挑一个词库" subtitle="7 个分级词库，按分片加载；换库不会丢失已学词进度。"
           right={<Chip tone={quotaFull ? 'sun' : 'mint'}>{quotaFull ? '今日新词已满' : `今日还可学 ${remaining} 个`}</Chip>} />
@@ -184,9 +170,6 @@ export function DeckPicker() {
         </div>
       </Card>
 
-      {/* 栏 A 附：旧界面名字对应的可下载完整包（与内置版并存，不覆盖内置数据） */}
-      <WordPackLibrary lang={showRussian ? 'ru' : 'en'} filter="legacy" compact />
-
       <div className="rounded-2xl bg-white/60 p-4 text-center text-[11px] leading-relaxed text-muted">
         词表来自公开考试大纲的事实性词频清单；释义自行改写，例句为自建模板句；配图走离线 SVG / emoji 兜底，零网络请求。
         China Learner Track 场景词包全部原创，来源与许可分层见 README 第十九章。
@@ -194,7 +177,7 @@ export function DeckPicker() {
       </>)}
 
       {tab === 'packs' && (
-        <WordPackLibrary lang={showRussian ? 'ru' : 'en'} filter="cefr" />
+        <WordPackLibrary lang={showRussian ? 'ru' : 'en'} />
       )}
     </div>
   )

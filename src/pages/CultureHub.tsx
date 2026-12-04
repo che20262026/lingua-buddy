@@ -5,6 +5,11 @@ import type { CultureVideo } from '../cultureTypes'
 import type { MovieEntry } from '../data/expanded/moviesCatalog'
 import { CatalogPager, MovieCard } from '../components/CatalogBits'
 import { MoviePlayerModal } from '../components/MoviePlayerModal'
+/** [每日滚动视频] 独立清单：不进 31 键、不改原有 openVideo → watch 链路 */
+import type { CultureLatestItem } from '../lib/cultureLatest'
+import { loadCultureLatest } from '../services/cultureLatestService'
+import { CultureLatestSection } from '../components/CultureLatestSection'
+import { CultureLatestPlayerModal } from '../components/CultureLatestPlayerModal'
 import { CULTURE_SOURCE_NOTICE, THEME_LABELS } from '../data/cultureSeed'
 import { filterVideos, groupByTheme, hasValidProvenance } from '../services/cultureCurator'
 import type { CultureTheme } from '../cultureTypes'
@@ -83,6 +88,19 @@ export function CultureHub() {
   const [expandedVideos, setExpandedVideos] = useState<CultureVideo[]>([])
   const [movies, setMovies] = useState<MovieEntry[]>([])
   const [selectedMovie, setSelectedMovie] = useState<MovieEntry | null>(null)
+  /** [每日滚动视频] 远端清单 + 快照兜底；浮层状态是纯会话态，不落存储 */
+  const [latestItems, setLatestItems] = useState<CultureLatestItem[]>([])
+  const [latestSource, setLatestSource] = useState<'remote' | 'snapshot'>('snapshot')
+  const [selectedLatest, setSelectedLatest] = useState<CultureLatestItem | null>(null)
+  useEffect(() => {
+    let alive = true
+    void loadCultureLatest().then((r) => {
+      if (!alive) return
+      setLatestItems(r.items)
+      setLatestSource(r.source)
+    })
+    return () => { alive = false }
+  }, [])
   useEffect(() => {
     let alive = true
     Promise.all([
@@ -423,6 +441,11 @@ export function CultureHub() {
         </>
       ))}
 
+      {/* ---------- 3c. [每日滚动视频] 最新 20 条：点击只弹应用内播放器 ---------- */}
+      {tab !== 'movie' && (
+        <CultureLatestSection items={latestItems} source={latestSource} onPlay={setSelectedLatest} />
+      )}
+
       {/* ---------- 4. [内容扩充] 扩展视频区：55 条合规播放列表卡，分页展示 ---------- */}
       {tab !== 'movie' && expandedVideos.length > 0 && (
         <section data-testid="culture-expanded-videos" className="space-y-2.5">
@@ -455,6 +478,9 @@ export function CultureHub() {
     {/* 电影详情 / 播放弹窗：放在 animate-in 容器之外，避免 transform 破坏 fixed 定位 */}
     {selectedMovie && (
       <MoviePlayerModal movie={selectedMovie} onClose={() => setSelectedMovie(null)} />
+    )}
+    {selectedLatest && (
+      <CultureLatestPlayerModal item={selectedLatest} onClose={() => setSelectedLatest(null)} />
     )}
     </>
   )

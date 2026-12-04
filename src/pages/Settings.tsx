@@ -25,6 +25,8 @@ import { useSpeech } from '../hooks/useSpeech'
 import type { VoiceAccentKey } from '../voiceTypes'
 /** [云同步] 账号与云同步卡片；未配置环境变量时自动降级为纯本地提示 */
 import { CloudSyncCard } from '../components/CloudSyncCard'
+/** [大肥鱼长短期记忆] 对话档案：查看并清除每条鱼的压缩摘要 */
+import { FreeTalkMemorySettings } from '../components/FreeTalkMemorySettings'
 /** [真实 AI] 当前接入模式徽章：GET /.netlify/functions/chat 探测 + 会话内强制 Mock 开关 */
 import { AiModeBadge } from '../components/AiModeBadge'
 /** [本地联调] 复用同一探测（60s 缓存，零额外网络请求）：后端 .env 就绪时不必再手填 Key */
@@ -588,6 +590,8 @@ export function Settings() {
           <p className="mt-2 text-center text-[11px] text-muted">需要两次确认，避免误触。</p>
         </SettingsInline>
       </SettingsGroup>
+
+      <FreeTalkMemorySettings notify={notify} />
 
       <CloudSyncCard />
 

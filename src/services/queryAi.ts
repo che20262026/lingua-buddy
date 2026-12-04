@@ -9,6 +9,9 @@
  */
 
 import { createRequestSignal } from './aiStatus'
+import {
+  clearTextAnalysisCache, getCachedAnalysis, putCachedAnalysis, textCacheKey,
+} from '../lib/textAnalysisCache'
 
 const CHAT_ENDPOINT = '/.netlify/functions/chat'
 const DEFAULT_TIMEOUT_MS = 20_000
@@ -27,13 +30,31 @@ export interface QueryAiInput {
   timeoutMs?: number
   /** 失败时的本地降级文本（由调用方按语言决定） */
   fallbackText?: string
+  /** 任务类型：analysis 走旗舰 1000；memory 走轻量 200 且强制跳过缓存 */
+  task?: 'analysis' | 'memory'
+  /** 覆盖服务端输出上限（简单释义传 120，深度解析默认 1000） */
+  maxTokens?: number
+  /** 一次性内容（如验证码）显式跳过会话缓存 */
+  noCache?: boolean
 }
+
+/** 清空会话内文本解析缓存（设置页或冒烟隔离用） */
+export { clearTextAnalysisCache }
 
 /**
  * 富文本/图片解析通道：imageDataUrl 以 data URL 形式塞进 user 消息的多模态 content。
  * 服务端 chat 会把 content 原样透传给模型；模型不支持图片时会返回文本拒绝，走降级。
  */
 export async function askQueryAi(input: QueryAiInput, imageDataUrl?: string): Promise<QueryAiResult> {
+  /** [Token 治理] 纯文本才进会话 LRU；图片解析绝不按文本命中 */
+  const cacheKey = !imageDataUrl && !input.noCache
+    ? await textCacheKey(input.system, input.user)
+    : ''
+  if (cacheKey) {
+    const hit = getCachedAnalysis(cacheKey)
+    if (hit !== null) return { ok: true, content: hit }
+  }
+
   const req = createRequestSignal(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, input.signal)
   try {
     const userContent = imageDataUrl
@@ -46,10 +67,15 @@ export async function askQueryAi(input: QueryAiInput, imageDataUrl?: string): Pr
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        messages: [
-          { role: 'system', content: input.system },
-          { role: 'user', content: userContent },
-        ],
+        /** memory 分支服务端只收一条 user（压缩指令已内嵌在 user 正文里） */
+        messages: input.task === 'memory'
+          ? [{ role: 'user', content: userContent }]
+          : [
+            { role: 'system', content: input.system },
+            { role: 'user', content: userContent },
+          ],
+        task: input.task,
+        maxTokens: input.maxTokens,
       }),
       signal: req.signal,
     })
@@ -71,7 +97,9 @@ export async function askQueryAi(input: QueryAiInput, imageDataUrl?: string): Pr
     if (payload.ok !== true || typeof payload.content !== 'string' || !payload.content.trim()) {
       return { ok: false, reason: 'empty', detail: typeof payload.error === 'string' ? payload.error : undefined, fallbackText: input.fallbackText }
     }
-    return { ok: true, content: payload.content.trim() }
+    const content = payload.content.trim()
+    if (cacheKey) putCachedAnalysis(cacheKey, content)
+    return { ok: true, content }
   } catch (err) {
     const name = (err as { name?: string })?.name
     if (name === 'AbortError') {
@@ -84,19 +112,91 @@ export async function askQueryAi(input: QueryAiInput, imageDataUrl?: string): Pr
   }
 }
 
-/** 系统提示词：把整段文本翻成中文，并按源语言切换措辞（全局语言联动） */
-export function translationSystemPrompt(srcLang: 'en' | 'ru', targetHint: string): string {
+/**
+ * 音视频翻译的四级 Markdown 契约（顺序固定，缺一不可）。
+ * 第一段原文由模型原样回填，前端会校验顺序并在缺失时用 ASR 文本补齐。
+ */
+export const MEDIA_SECTIONS = ['## 英文原文', '## 全文翻译', '## 语言点分析', '## 文化现象与特定表达解析'] as const
+
+/** 拍照解析的四级 Markdown 契约：翻译置顶，文化现象收尾 */
+export const ANALYSIS_SECTIONS = ['## 全文翻译', '## 生词表', '## 语法与长难句解析', '## 文化现象解析'] as const
+
+/**
+ * 系统提示词：音视频转写结果 → 严格四段 Markdown。
+ * 文化现象段是核心：要求结合语境解释俚语、文化背景、隐喻与情感色彩。
+ */
+export function mediaTranslationSystemPrompt(srcLang: 'en' | 'ru', targetHint: string): string {
   const src = srcLang === 'ru' ? '俄语' : '英语'
-  return `You are a precise bilingual translator. ${targetHint} 请将以下内容翻译为中文，源语言为${src}。` +
-    '只输出译文正文，不要解释、不要加标题、不要 Round-trip 校验。保留原有段落与专有名词。'
+  return `You are a bilingual translator and cultural analyst. ${targetHint} 源语言为${src}。` +
+    '严格按以下四个 Markdown 二级标题的顺序输出，标题逐字一致，不要增删、不要调换顺序、不要加任何前言或结语：\n' +
+    '## 英文原文\n' +
+    '把用户消息里的转写文本逐字原样输出，不得改写、精简或纠错。\n' +
+    '## 全文翻译\n' +
+    '给出准确流畅的中文全文翻译，保留段落与专有名词，不逐词硬译。\n' +
+    '## 语言点分析\n' +
+    '用列表分析长难句（句子骨架 + 直译 + 意译）和生词（词 / 音标或转写 / 中文义 / 原文例句）。\n' +
+    '## 文化现象与特定表达解析\n' +
+    '这是最重要的一段：找出音频/视频里出现的俚语、特定文化背景、隐喻、或带特定情感色彩的 native 表达，' +
+    '逐条用列表说明「表达原文 → 字面意思 → 文化或情感背景 → 当前语境下的真实用法」，' +
+    '结合说话场景解释为什么这么说、什么场合能用、误用会怎样。' +
+    '若文本中确实没有这类表达，明确写「本段未出现需特别说明的文化现象」，不要编造。'
 }
 
-/** 系统提示词：对生词/短语/长难句做结构化解析 */
+/** 系统提示词：文本/拍照识别结果 → 严格四段 Markdown，全文翻译置顶 */
 export function analysisSystemPrompt(srcLang: 'en' | 'ru'): string {
   const src = srcLang === 'ru' ? '俄语' : '英语'
-  return `You are a patient ${src} teacher for Chinese learners. 请用中文对下面的${src}文本做结构化解析，` +
-    '分三块输出：① 生词表（词 / 音标或转写 / 中文义）；② 实用短语；③ 长难句拆解（骨架 + 直译 + 意译）。' +
-    '用 Markdown 小标题与列表，保持简洁，不要编造原文没有的内容。'
+  return `You are a patient ${src} teacher and cultural guide for Chinese learners. 请用中文解析下面的${src}文本。` +
+    '严格按以下四个 Markdown 二级标题的顺序输出，标题逐字一致，不要增删、不要调换顺序、不要加任何前言或结语：\n' +
+    '## 全文翻译\n' +
+    '放在最上方，直接给出整段文本流畅完整的中文翻译，不夹杂解释。\n' +
+    '## 生词表\n' +
+    '保留结构化列表：词 / 音标或转写 / 中文义 / 原文例句。\n' +
+    '## 语法与长难句解析\n' +
+    '保留现有分析：句子骨架 + 直译 + 意译，说明关键语法点。\n' +
+    '## 文化现象解析\n' +
+    '这是最重要的一段：提炼这段话体现的西方文化背景、特定场景用词或隐含的交际意图，' +
+    '逐条用列表说明「表达 → 文化背景 → 说话人真正想传达的意思 → 常见使用场合」。' +
+    '若确实没有，明确写「本段未出现需特别说明的文化现象」，不要编造。'
+}
+
+/** 本地 Mock：结构与线上四段完全一致，失败时界面照样有完整骨架 */
+export const MEDIA_FALLBACK_MARKDOWN = [
+  '## 英文原文',
+  '【本地降级】转写文本暂不可用，请稍后重试。',
+  '',
+  '## 全文翻译',
+  '【本地降级】AI 解析暂不可用；上方转写原文可先复制保存。',
+  '',
+  '## 语言点分析',
+  '- 暂不可用，请稍后重试。',
+  '',
+  '## 文化现象与特定表达解析',
+  '- 本段为本地降级内容，未做文化现象分析。',
+].join('\n')
+
+export const ANALYSIS_FALLBACK_MARKDOWN = [
+  '## 全文翻译',
+  '【本地降级】AI 解析暂不可用，请先用词典查生词；原文已保留在上方输入框。',
+  '',
+  '## 生词表',
+  '- 暂不可用，请稍后重试。',
+  '',
+  '## 语法与长难句解析',
+  '- 暂不可用，请稍后重试。',
+  '',
+  '## 文化现象解析',
+  '- 本段为本地降级内容，未做文化现象分析。',
+].join('\n')
+
+/**
+ * 顺序守卫：模型漏掉标题时按契约补齐，保证 UI 永远看到四段。
+ * 只补缺失标题，不重排已有内容——返回什么顺序就展示什么顺序。
+ */
+export function ensureSections(content: string, sections: readonly string[]): string {
+  const text = (content || '').trim()
+  if (!text) return sections.join('\n\n')
+  const missing = sections.filter((h) => !text.includes(h))
+  return missing.length ? `${text}\n\n${missing.join('\n\n')}` : text
 }
 
 /**

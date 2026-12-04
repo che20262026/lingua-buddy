@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { generateDialogue, mockGenerateDialogue, wasLastDialogueLive } from '../services/dialogueDirector'
+import { shouldUseLocalMock } from '../lib/cheapIntent'
 /** [打字机] 真实 AI 回复逐字上屏；Mock / 历史消息仍显示全文 */
 import { TypewriterText } from '../components/TypewriterText'
 /** [对话 UI 状态] 思考骨架屏 + 失败友好卡片（纯 UI，不触碰请求链路） */
@@ -359,7 +360,10 @@ export function Dialogue() {
 
     let output
     let liveReply = false
-    try {
+    /* [Token 治理] 第 2 轮起的短寒暄直接本地回复；首轮不拦，保留角色人设展示 */
+    if (shouldUseLocalMock(value, base.turns)) {
+      output = mockGenerateDialogue(input)
+    } else try {
       output = await generateDialogue(input)
       /* 同步读取来源标记：真实 /api/chat 才启用打字机，Mock 与所有降级路径保持全文 */
       liveReply = wasLastDialogueLive()

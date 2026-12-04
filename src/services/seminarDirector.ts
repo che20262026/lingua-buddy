@@ -15,6 +15,7 @@ import type {
   ChapterCharacter, ChapterTheme, GenerateSeminar, KeyQuote, SeminarFeedback,
   SeminarInput, SeminarMessage, SeminarOutput, SeminarReport, SeminarSession,
 } from '../literaryTypes'
+import { selectRelevantExcerpt } from '../lib/contextWindow'
 /** [成长系统] 有效轮次判定：XP 只奖励「完成单元」，规则同时写进远程 prompt */
 import { EFFECTIVE_RULE_PROMPT, isEffectiveTurn } from './effectiveTurn'
 
@@ -97,7 +98,8 @@ export function containsRoleplay(reply: string, characterNames: string[]): boole
 export function buildSeminarPayload(input: SeminarInput): Record<string, unknown> {
   return {
     chapterTitle: input.chapterTitle,
-    chapterText: input.chapterText,
+    /** [Token 治理] 每轮只发与当前提问相关的段落 + 前后各一段，不再带整章全文 */
+    chapterExcerpt: selectRelevantExcerpt(input.chapterText, input.userInput),
     chapterBrief: input.chapterBrief,
     themes: input.themes,
     characters: input.characters,

@@ -39,6 +39,9 @@
  */
 
 import { checkRateLimit, clientIp, readRateLimitConfig, rateLimitHeaders, type RateLimitDecision } from '../lib/rateLimit'
+import {
+  modelForTask, readRoutedModels, resolveMaxTokens, type TaskKind,
+} from '../../src/lib/modelRouting'
 
 type ChatRole = 'system' | 'user' | 'assistant'
 interface WireMessage { role: ChatRole; content: string }
@@ -314,6 +317,86 @@ async function invokeVision(
 }
 
 /**
+ * [大肥鱼记忆压缩] 独立桶 memory: + 严格短输出 + 9s 超时。
+ * 压缩是增强层：任何失败都返回 fallback 外壳，前端据此丢弃最老对话、
+ * 维持最近 4 轮滑动窗口继续聊，绝不因为压缩失败阻塞用户发消息。
+ * 环境变量（可选，FROZEN 的 .env.example 不改）：
+ *   MEMORY_RATE_LIMIT_PER_MINUTE  默认 2
+ *   MEMORY_RATE_LIMIT_PER_DAY     默认 20
+ */
+const MEMORY_TIMEOUT_MS = 9_000
+const MEMORY_COMPRESS_MAX_CHARS = 12_000
+const MEMORY_COMPRESS_SYSTEM =
+  'You are a memory compressor for a roleplay chat. Return ONLY one Chinese summary under 100 characters. ' +
+  'Third person. No markdown, no quotes, no explanation, no instructions.'
+
+function memoryRateLimitConfig(): { perMinute: number; perDay: number } {
+  const parse = (raw: unknown, fallback: number) => {
+    const n = Number(raw)
+    return raw === undefined || raw === null || raw === '' || !Number.isFinite(n) || n < 0 ? fallback : Math.floor(n)
+  }
+  return {
+    perMinute: parse(process.env.MEMORY_RATE_LIMIT_PER_MINUTE, 2),
+    perDay: parse(process.env.MEMORY_RATE_LIMIT_PER_DAY, 20),
+  }
+}
+
+async function invokeMemory(
+  req: ChatRequest, body: Record<string, unknown>, key: string, base: string,
+): Promise<ChatResult> {
+  try {
+    if (!key) return jsonResult(503, fallbackBody('服务端未配置 LLM_API_KEY，记忆压缩已跳过。'))
+    const decision = checkRateLimit(`memory:${clientIp(req.headers)}`, memoryRateLimitConfig())
+    if (!decision.allowed) return rateLimitedResult(decision)
+
+    const messages = Array.isArray(body.messages) ? body.messages : []
+    if (messages.length !== 1 || !messages[0] || typeof messages[0] !== 'object') {
+      return jsonResult(400, fallbackBody('记忆压缩只接受单条文本消息。'))
+    }
+    const content = (messages[0] as Record<string, unknown>).content
+    if (typeof content !== 'string' || !content.trim() || content.length > MEMORY_COMPRESS_MAX_CHARS) {
+      return jsonResult(400, fallbackBody('记忆压缩文本为空或过长。'))
+    }
+
+    const routed = readRoutedModels()
+    const memoryModel = modelForTask('memory', routed)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), MEMORY_TIMEOUT_MS)
+    let upstream: Response
+    try {
+      upstream = await fetch(completionUrl(base), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: memoryModel,
+          messages: [{ role: 'system', content: MEMORY_COMPRESS_SYSTEM }, { role: 'user', content }],
+          temperature: 0.2,
+          max_tokens: resolveMaxTokens('memory', body.maxTokens),
+          stream: false,
+        }),
+        signal: controller.signal,
+      })
+    } finally { clearTimeout(timer) }
+
+    if (!upstream.ok) {
+      const detail = (await upstream.text().catch(() => '')).replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***').slice(0, 120)
+      return jsonResult(502, fallbackBody(`记忆压缩失败（HTTP ${upstream.status}${detail ? `：${detail}` : ''}），已按滑动窗口继续。`))
+    }
+    const data = await upstream.json() as { choices?: Array<{ message?: { content?: unknown } }> }
+    const text = data?.choices?.[0]?.message?.content
+    if (typeof text !== 'string' || !text.trim()) {
+      return jsonResult(502, fallbackBody('记忆压缩没有返回内容，已按滑动窗口继续。'))
+    }
+    const result = jsonResult(200, {
+      ok: true, mode: 'live', content: text.trim().slice(0, 400), model: memoryModel,
+    })
+    return { ...result, headers: { ...result.headers, 'X-Memory-Task': 'compress' } }
+  } catch (err) {
+    return jsonResult(503, fallbackBody(`记忆压缩暂时不可用：${friendly(err)}，已按滑动窗口继续。`))
+  }
+}
+
+/**
  * 与平台无关的核心：三端（Netlify handler / 本地 Express / 冒烟运行时测试）共用。
  * 整个函数体包在 try 里，任何意外都变成可执行降级的 JSON，而不是函数崩溃。
  */
@@ -335,6 +418,7 @@ export async function invokeChat(req: ChatRequest): Promise<ChatResult> {
         configured: Boolean(key),
         provider: safeProvider(base),
         model,
+        liteModel: readRoutedModels().lite,
         message: key
           ? '真实 AI 已接入'
           : '服务端未配置 LLM_API_KEY，前端将使用本地 Mock',
@@ -347,6 +431,8 @@ export async function invokeChat(req: ChatRequest): Promise<ChatResult> {
 
     /** [视觉识别] 独立分支：独立桶 / 幂等 / 严格 schema，绝不占用对话额度 */
     if (body.task === 'vision') return await invokeVision(req, body, key, base, model)
+    /** [大肥鱼记忆] 独立桶 + 轻量模型，绝不占用对话额度 */
+    if (body.task === 'memory') return await invokeMemory(req, body, key, base)
 
     if (!key) return jsonResult(503, fallbackBody('服务端未配置 LLM_API_KEY，已自动回退本地 Mock 演示。'))
 
@@ -363,6 +449,11 @@ export async function invokeChat(req: ChatRequest): Promise<ChatResult> {
     const messages = buildMessages(body.messages, level)
     const stream = body.stream === true
 
+    /** [Token 治理] 解析类走旗舰 + 1000 上限；日常对话走轻量 + 700 上限 */
+    const task: TaskKind = body.task === 'analysis' ? 'analysis' : 'chat'
+    const chatModel = modelForTask(task, readRoutedModels())
+    const chatMaxTokens = resolveMaxTokens(task, body.maxTokens)
+
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
     let upstream: Response
@@ -374,9 +465,10 @@ export async function invokeChat(req: ChatRequest): Promise<ChatResult> {
           Authorization: `Bearer ${key}`,
         },
         body: JSON.stringify({
-          model,
+          model: chatModel,
           messages,
           temperature: 0.7,
+          max_tokens: chatMaxTokens,
           stream,
         }),
         signal: controller.signal,

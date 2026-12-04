@@ -34,6 +34,8 @@ export const onlineLookupService: LookupService = {
       user: cleaned,
       signal,
       timeoutMs: 9000,
+      /** 简单释义：轻量模型 + 120 上限即可，深度解析类才用 1000 */
+      maxTokens: 120,
       fallbackText: lang === 'ru' ? '（在线查词暂不可用，显示降级）' : '（在线查词暂不可用，显示降级）',
     })
     if (res.ok) {

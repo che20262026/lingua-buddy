@@ -1017,6 +1017,34 @@ export async function startRecordingWithTranscript(opts: {
 /* ---------------- [Android 录音降级] 音频 → 16-bit PCM WAV ---------------- */
 
 /**
+ * 纯函数：单声道 16-bit PCM 采样 → 44 字节头的 WAV Blob。
+ * 零依赖，供 blobToWav（音频解码）与 videoAudio（视频抽音轨）共用，
+ * 保证两条路径产出的 WAV 头完全一致。
+ */
+export function pcmToWav(samples: Int16Array, sampleRate = 16000): Blob {
+  const bytes = new ArrayBuffer(44 + samples.length * 2)
+  const view = new DataView(bytes)
+  const writeStr = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + samples.length * 2, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)           // PCM
+  view.setUint16(22, 1, true)           // 单声道
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)          // 位深
+  writeStr(36, 'data')
+  view.setUint32(40, samples.length * 2, true)
+  new Int16Array(bytes, 44).set(samples)
+  return new Blob([bytes], { type: 'audio/wav' })
+}
+
+/**
  * 把浏览器录下的任意格式（webm/opus/mp4）解码、降采样成单声道 16kHz
  * 的 16-bit PCM WAV —— DeepSeek ASR 只认 WAV / Ogg Opus，
  * 而 MediaRecorder 在 Android Chrome 上默认给 webm，必须转一道。
@@ -1059,28 +1087,8 @@ export async function blobToWav(blob: Blob, targetRate = 16000): Promise<Blob> {
       out[i] = Math.round(a + (b - a) * frac)
     }
 
-    /* 手写 44 字节 WAV 头（RIFF / fmt / data），零依赖 */
-    const bytes = new ArrayBuffer(44 + out.length * 2)
-    const view = new DataView(bytes)
-    const writeStr = (off: number, str: string) => {
-      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i))
-    }
-    writeStr(0, 'RIFF')
-    view.setUint32(4, 36 + out.length * 2, true)
-    writeStr(8, 'WAVE')
-    writeStr(12, 'fmt ')
-    view.setUint32(16, 16, true)          // fmt chunk 长度
-    view.setUint16(20, 1, true)           // PCM
-    view.setUint16(22, channels, true)
-    view.setUint32(24, targetRate, true)
-    view.setUint32(28, targetRate * channels * 2, true)
-    view.setUint16(32, channels * 2, true)
-    view.setUint16(34, 16, true)          // 位深
-    writeStr(36, 'data')
-    view.setUint32(40, out.length * 2, true)
-    new Int16Array(bytes, 44).set(out)
-
-    return new Blob([bytes], { type: 'audio/wav' })
+    /* WAV 头编码与视频抽音轨共用同一份纯函数，字节级一致 */
+    return pcmToWav(out, targetRate)
   } finally {
     /* 关掉 AudioContext，避免真机上一堆挂起的音频上下文耗电 */
     try { await ctx.close() } catch { /* 忽略 */ }

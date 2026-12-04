@@ -1,8 +1,8 @@
 /**
- * [二级词库中心] 词库包列表（整级大包，不再展示第 N 片）
+ * [二级词库中心 · 栏 B] 在线扩展词库包（整级大包，不再展示第 N 片）
  * ------------------------------------------------------------------
- * filter='cefr'   → 栏 B 在线扩展包：A1–C2 每级一个完整包
- * filter='legacy' → 栏 A 官方精选的可下载完整包：四级核心 / 雅思 5.5 / 俄语 A1…
+ * 只展示 CEFR A1–C2 整级包；旧词库升级下载界面已移除，
+ * 老词库（初中3500 / 四级核心 …）一律作为内置词库直接读取。
  * 直接消费 public/offline-packs/manifest.json；三态按钮 下载 → 进度 → 开始学习。
  * 已下载包走 startPackSession 从包内取词；不新增 localStorage 键 / 底栏 / 直接 fetch。
  */
@@ -15,26 +15,12 @@ import {
 } from '../services/offlinePackService'
 import { Chip, Icon, ProgressBar } from './ui'
 
-const BAND_ORDER = ['CEFR', 'CET', 'IELTS', 'ТРКИ']
-const BAND_LABEL: Record<string, string> = {
-  CEFR: 'CEFR 分级词库',
-  CET: 'CET 考试词库',
-  IELTS: '雅思 IELTS 词库',
-  ТРКИ: '俄语 ТРКИ 词库',
-}
-const BAND_NOTE: Record<string, string> = {
-  CEFR: '按欧洲语言共同参考框架 A1–C2 分级，覆盖听到 / 读到的高频词。',
-  CET: '原「四级核心 / 六级核心」升级为可下载包，词义与例句完整保留。',
-  IELTS: '原「雅思 5.5 / 6.5 / 7.5」升级为可下载包，按学术场景分级。',
-  ТРКИ: '俄语 A1 / A2 词库，含重音、词性与六格变格数据。',
-}
+const BAND_NOTE = '按欧洲语言共同参考框架 A1–C2 分级，覆盖听到 / 读到的高频词。'
 
 const packTitle = (p: PackManifestItem) => p.title || `${p.level} 词库`
 const packSize = (p: PackManifestItem) => `${Math.max(1, Math.round(p.bytes / 1024))} KB`
 
-export function WordPackLibrary({
-  lang, filter = 'cefr', compact = false,
-}: { lang: 'en' | 'ru'; filter?: 'cefr' | 'legacy'; compact?: boolean }) {
+export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
   const app = useApp()
   const [catalog, setCatalog] = useState<PackManifestItem[]>([])
   const [downloaded, setDownloaded] = useState<OfflinePackMeta[]>([])
@@ -70,20 +56,17 @@ export function WordPackLibrary({
     const byBand = new Map<string, PackManifestItem[]>()
     for (const p of catalog) {
       if (p.lang !== lang) continue
-      const kind = p.kind || 'cefr'
-      if (kind !== filter) continue
-      const band = p.band || (kind === 'legacy' ? 'CET' : 'CEFR')
-      const list = byBand.get(band) || []
+      // 旧词库升级下载界面已移除：即使 manifest 仍含 legacy 包，也绝不渲染
+      if ((p.kind || 'cefr') !== 'cefr') continue
+      const list = byBand.get('CEFR') || []
       list.push(p)
-      byBand.set(band, list)
+      byBand.set('CEFR', list)
     }
-    return [...byBand.entries()]
-      .sort((a, b) => BAND_ORDER.indexOf(a[0]) - BAND_ORDER.indexOf(b[0]))
-      .map(([band, list]) => ({
-        band,
-        list: [...list].sort((a, b) => a.level.localeCompare(b.level) || a.id.localeCompare(b.id)),
-      }))
-  }, [catalog, lang, filter])
+    return [...byBand.entries()].map(([band, list]) => ({
+      band,
+      list: [...list].sort((a, b) => a.level.localeCompare(b.level) || a.id.localeCompare(b.id)),
+    }))
+  }, [catalog, lang])
 
   const readyIds = useMemo(
     () => new Set(downloaded.filter((p) => p.status === 'ready').map((p) => p.id)),
@@ -124,16 +107,12 @@ export function WordPackLibrary({
 
   return (
     <section data-testid="wordpack-library"
-      className={compact ? 'rounded-2xl bg-white p-3' : 'rounded-3xl bg-white p-4 shadow-sm'}>
+      className="rounded-3xl bg-white p-4 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-base font-black text-ink">
-            {filter === 'legacy' ? '官方精选 · 完整包' : '在线扩展词库包'}
-          </h2>
+          <h2 className="font-display text-base font-black text-ink">在线扩展词库包</h2>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-            {filter === 'legacy'
-              ? '内置词库原样保留；完整包下载后与内置词条取并集，旧词一个不丢。'
-              : '每个等级一个完整大包，点一次下载整级；清单实时读取，进度只存本机。'}
+            每个等级一个完整大包，点一次下载整级；清单实时读取，进度只存本机。
           </p>
         </div>
         <button type="button" data-testid="wordpack-refresh" onClick={load}
@@ -161,10 +140,10 @@ export function WordPackLibrary({
         {groups.map(({ band, list }) => (
           <div key={band} data-testid={`wordpack-group-${band}`}>
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[13px] font-black text-ink">{BAND_LABEL[band] || band}</h3>
+              <h3 className="text-[13px] font-black text-ink">CEFR 整级扩展包</h3>
               <Chip tone="slate" className="!px-2 !py-0.5 !text-[10px]">{list.length} 包</Chip>
             </div>
-            <p className="mt-0.5 text-[10px] leading-relaxed text-muted">{BAND_NOTE[band] || ''}</p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-muted">{BAND_NOTE}</p>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               {list.map((p) => {
                 const ready = readyIds.has(p.id)
@@ -178,7 +157,7 @@ export function WordPackLibrary({
                     className="rounded-2xl border border-brand-50 bg-[#fbfcff] p-3">
                     <div className="flex items-start gap-2">
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
-                        <Icon name={p.kind === 'legacy' ? 'book' : 'dictionary'} size={17} />
+                        <Icon name="dictionary" size={17} />
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[12px] font-black text-ink">{packTitle(p)}</p>
@@ -191,9 +170,6 @@ export function WordPackLibrary({
                           </p>
                         )}
                       </div>
-                      {p.kind === 'legacy' && (
-                        <Chip tone="coral" className="!px-1.5 !py-0.5 !text-[9px]">旧词库升级</Chip>
-                      )}
                     </div>
 
                     <div className="mt-3 flex items-center gap-2">

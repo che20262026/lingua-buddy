@@ -51,3 +51,11 @@
   for = "/index.html"
   [headers.values]
     Cache-Control = "no-cache, must-revalidate, max-age=0"
+
+# 每日滚动视频清单：CI 每天更新，绝不能被 CDN 或浏览器缓存成旧版。
+# PWA 的 globPatterns 不含 json，不会被 precache，这里只处理 HTTP 缓存。
+[[headers]]
+  for = "/culture-latest.json"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate, max-age=0"
+    CDN-Cache-Control = "no-store"

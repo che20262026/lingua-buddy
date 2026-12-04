@@ -20,7 +20,7 @@ export {
 export { setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard } from '../data/wordDecks'
 
 import {
-  setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard, DECK_META,
+  setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard, DECK_META, DECK_IDS,
 } from '../data/wordDecks'
 import { listOfflinePacks, queryLexiconPrefix } from '../lib/offlinePackDb'
 import type { DeckId, WordEntry } from '../wordLabTypes'
@@ -97,6 +97,31 @@ export async function installOfflineWordSource(): Promise<{ decks: number; words
     words += list.length
   }
   return { decks: byDeck.size, words }
+}
+
+/**
+ * [Token 治理] 查词本地优先：内置种子词库也参与检索。
+ * 只查已下载包会漏掉 3500+ 内置词条，导致本可离线回答的词仍打云端。
+ * 纯本地、零 IO 等待，按完整词形 / 前缀匹配，跨库去重。
+ */
+export function searchBuiltinWords(word: string, lang: 'en' | 'ru', limit = 20): WordEntry[] {
+  const q = String(word || '').normalize('NFC').trim().toLowerCase()
+  if (!q) return []
+  const out: WordEntry[] = []
+  const seen = new Set<string>()
+  for (const deckId of DECK_IDS) {
+    const deckLang = String(deckId).startsWith('ru_') ? 'ru' : 'en'
+    if (deckLang !== lang) continue
+    for (const w of builtinShard(deckId)) {
+      const lower = String(w.word || '').toLowerCase()
+      if (lower !== q && !lower.startsWith(q)) continue
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      out.push(w)
+      if (out.length >= limit) return out
+    }
+  }
+  return out
 }
 
 /** 卸载（冒烟隔离用） */

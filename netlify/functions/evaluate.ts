@@ -41,6 +41,7 @@
 
 import type { NetlifyEvent, NetlifyResult } from './chat'
 import { checkRateLimit, clientIp, rateLimitHeaders, readRateLimitConfig, type RateLimitDecision } from '../lib/rateLimit'
+import { modelForTask, readRoutedModels, resolveMaxTokens } from '../../src/lib/modelRouting'
 
 /** handler 与本地 Express 共用的最小输入输出 */
 export interface EvaluateRequest {
@@ -256,9 +257,11 @@ export async function invokeEvaluate(req: EvaluateRequest): Promise<EvaluateResu
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body: JSON.stringify({
-          model,
+          /** [Token 治理] 口语打分属深度任务：旗舰模型 + 300 输出上限 */
+          model: modelForTask('judge', readRoutedModels()),
           messages: buildJudgePrompt(targetRaw, spoken),
           temperature: 0.2,
+          max_tokens: resolveMaxTokens('judge', body.maxTokens),
           stream: false,
         }),
         signal: controller.signal,

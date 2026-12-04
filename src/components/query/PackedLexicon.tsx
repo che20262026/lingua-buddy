@@ -13,6 +13,8 @@ import {
   type PackManifestItem, type PackProgress, type OfflinePackMeta, type LexiconEntry,
 } from '../../services/offlinePackService'
 import { lookupOnline, type LookupResult } from '../../services/queryLookup'
+import { searchBuiltinWords } from '../../services/wordSourceProvider'
+import type { WordEntry } from '../../wordLabTypes'
 import { speak, hasVoiceForLang } from '../../lib/speech'
 import { Icon } from '../ui'
 import type { Settings } from '../../types'
@@ -33,6 +35,7 @@ export function PackedLexicon({ lang, settings, notify }: {
   const [activePack, setActivePack] = useState('')
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<LexiconEntry[]>([])
+  const [builtinHits, setBuiltinHits] = useState<WordEntry[]>([])
   const [online, setOnline] = useState<LookupResult | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -65,8 +68,11 @@ export function PackedLexicon({ lang, settings, notify }: {
     setQuery(value); setOnline(null)
     const local = await searchLexicon(value, lang, 20)
     setHits(local)
-    if (!local.length && value.trim()) {
-      // 未命中回退在线查词；组件不 fetch，走 service
+    // 本地优先第二层：内置种子词库纯同步检索，命中就绝不打云端
+    const builtin = local.length ? [] : searchBuiltinWords(value, lang, 20)
+    setBuiltinHits(builtin)
+    if (!local.length && !builtin.length && value.trim()) {
+      // 两层本地都未命中才回退在线查词；组件不 fetch，走 service
       const res = await lookupOnline(value.trim(), lang)
       setOnline(res)
     }
@@ -165,7 +171,28 @@ export function PackedLexicon({ lang, settings, notify }: {
             ))}
           </ul>
         )}
-        {online && hits.length === 0 && (
+        {builtinHits.length > 0 && (
+          <ul data-testid="packed-builtin-results" className="mt-2 divide-y divide-brand-50">
+            {builtinHits.map((hit) => (
+              <li key={`builtin-${hit.word}`} data-testid="packed-builtin-hit" className="flex items-start gap-2 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-sm font-bold text-ink">{hit.word}</span>
+                    {hit.phonetic && <span className="text-[10px] text-muted">{hit.phonetic}</span>}
+                  </div>
+                  <p className="text-[12px] text-brand-600">{hit.meaningZh}</p>
+                  <p className="text-[10px] text-muted">内置词库 · 无需联网</p>
+                </div>
+                <button type="button" data-testid="packed-speak" aria-label={`朗读 ${hit.word}`}
+                  onClick={() => readAloud(hit.word)}
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-brand-50 text-brand-600">
+                  <Icon name="speaker" size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {online && hits.length === 0 && builtinHits.length === 0 && (
           <p data-testid="packed-online" className="mt-2 rounded-xl bg-sun-50 px-3 py-2 text-[11px] text-[#8a5b08]">
             {online.origin === 'online' ? `在线查词：${online.meaning}` : `本地与在线均未找到（${online.meaning}）`}
           </p>

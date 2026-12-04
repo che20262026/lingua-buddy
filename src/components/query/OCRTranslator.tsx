@@ -9,8 +9,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAbortableRequest } from '../../hooks/useAbortableRequest'
 import { useCameraCapture, type CameraSnapshot } from '../../hooks/useCameraCapture'
-import { askQueryAi, analysisSystemPrompt, ocrSystemPrompt, type QueryAiFailure } from '../../services/queryAi'
+import {
+  askQueryAi, analysisSystemPrompt, ocrSystemPrompt, ensureSections,
+  ANALYSIS_SECTIONS, ANALYSIS_FALLBACK_MARKDOWN, type QueryAiFailure,
+} from '../../services/queryAi'
 import { analyzeVisionImage, type VisionResult } from '../../services/visionQuery'
+import { MarkdownBlock, MarkdownSkeleton } from '../MarkdownBlock'
 import { dataUrlToBlob, type VisionAnalyzeOpts } from '../../lib/visionCore'
 import { codeFromStatus } from '../aiErrorChannel'
 import { AiErrorCard } from '../AiErrorCard'
@@ -28,6 +32,7 @@ const STAGE_LABEL: Record<Stage, string> = {
 export function OCRTranslator({ lang }: { lang: 'en' | 'ru' }) {
   const [text, setText] = useState('')
   const [analysis, setAnalysis] = useState('')
+  const [analysisLoading, setAnalysisLoading] = useState(false)
   const [stage, setStage] = useState<Stage>('idle')
   const [aiError, setAiError] = useState<QueryAiFailure | null>(null)
   const [photo, setPhoto] = useState<CameraSnapshot | null>(null)
@@ -57,16 +62,24 @@ export function OCRTranslator({ lang }: { lang: 'en' | 'ru' }) {
     const source = (overrideText ?? text).trim()
     if (!source) return
     const signal = nextSignal()
-    setStage('done'); setAiError(null); setAnalysis('')
-    const ai = await askQueryAi({
-      system: analysisSystemPrompt(lang),
-      user: source,
-      signal,
-      fallbackText: '【本地降级】AI 解析暂不可用。请先用词典查生词，稍后再试结构化解析。',
-    })
-    if (!isMounted() || signal.aborted) return
-    if (ai.ok) setAnalysis(ai.content)
-    else { setAnalysis(ai.fallbackText || ''); setAiError(ai) }
+    setStage('done'); setAiError(null); setAnalysis(''); setAnalysisLoading(true)
+    try {
+      const ai = await askQueryAi({
+        system: analysisSystemPrompt(lang),
+        user: source,
+        signal,
+        fallbackText: ANALYSIS_FALLBACK_MARKDOWN,
+        task: 'analysis',
+      })
+      if (!isMounted() || signal.aborted) return
+      setAnalysis(ensureSections(ai.ok ? ai.content : (ai.fallbackText || ANALYSIS_FALLBACK_MARKDOWN), ANALYSIS_SECTIONS))
+      if (!ai.ok) {
+        setAiError(ai)
+        if (ai.reason === 'timeout') setVisionNotice('当前网络较慢，请稍后重试；原文已保留在输入框。')
+      }
+    } finally {
+      if (isMounted() && !signal.aborted) setAnalysisLoading(false)
+    }
   }
 
   /** 裁剪后的 Base64 → 唯一 VisionQueryService → 纯文本 → 自动解析（只消费文本）
@@ -237,10 +250,11 @@ export function OCRTranslator({ lang }: { lang: 'en' | 'ru' }) {
         <AiErrorCard code={codeFromStatus(aiError.status || 0)} detail={aiError.detail}
           testId="query-ocr-ai-error" onRetry={retry} onDismiss={() => setAiError(null)} />
       )}
+      {analysisLoading && <MarkdownSkeleton label="正在深度解析文化现象…" />}
       {analysis && (
         <div data-testid="query-ocr-result" className="rounded-2xl border border-mint-100 bg-mint-100/30 p-3.5">
           <p className="text-[10px] font-bold tracking-wide text-mint-600">结构化解析</p>
-          <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink">{analysis}</div>
+          <div className="mt-2"><MarkdownBlock content={analysis} testId="query-ocr-markdown" /></div>
         </div>
       )}
       <p className="text-[10px] leading-relaxed text-muted">

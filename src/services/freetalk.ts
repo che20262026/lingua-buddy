@@ -15,6 +15,13 @@
 import { findFatFishCharacter } from '../data/fatFishCharacters'
 import { fallbackFor } from '../data/fatFishFallbacks'
 import type { FatFishAccent, FatFishId, FreeTalkMessage, FreeTalkSummary } from '../freetalkTypes'
+import { CONTEXT_MESSAGE_CHARS, MEMORY_MAX_TOKENS, slidingWindow } from '../lib/contextWindow'
+import {
+  droppedMessages, fallbackAfterCompressionFailure, formatDroppedMessages,
+  memoryCompressionPrompt, parseMemorySummary, shouldCompactMemory,
+} from '../lib/freetalkMemory'
+import { getFreeTalkMemory, putFreeTalkMemory } from '../lib/freetalkMemoryDb'
+import { askQueryAi } from './queryAi'
 
 /** 全应用唯一的自由对话端点（Netlify 生产与本地 Vite 代理同一路径，不做 rewrite） */
 export const FREETALK_ENDPOINT = '/.netlify/functions/freetalk'
@@ -105,10 +112,11 @@ export function mockFreeTalkSummary(
 
 /** 把内部消息转成后端约定的形状（后端只认 role + content） */
 function toWire(messages: FreeTalkMessage[]): Array<{ role: string; content: string }> {
-  return messages
-    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-    .slice(-12)
-    .map((m) => ({ role: m.role === 'ai' ? 'ai' : 'user', content: m.text.trim().slice(0, 800) }))
+  const usable = messages.filter((m) => m && typeof m.text === 'string' && m.text.trim())
+  return slidingWindow(usable).map((m) => ({
+    role: m.role === 'ai' ? 'ai' : 'user',
+    content: m.text.trim().slice(0, CONTEXT_MESSAGE_CHARS),
+  }))
 }
 
 /**
@@ -212,6 +220,8 @@ export async function sendFreeTalkTurn(input: {
   character: FatFishId
   accent: FatFishAccent
   messages: FreeTalkMessage[]
+  /** [长短期记忆] 该角色此前的压缩摘要，服务端并入 system 的事实参考段 */
+  memorySummary?: string
   signal?: AbortSignal
 }): Promise<FreeTalkTurnResult> {
   const res = await request({
@@ -219,6 +229,7 @@ export async function sendFreeTalkTurn(input: {
     accent: input.accent,
     mode: 'chat',
     messages: toWire(input.messages),
+    memorySummary: String(input.memorySummary || '').slice(0, 300),
   }, input.signal)
 
   if (res.ok) {
@@ -269,5 +280,67 @@ export async function summarizeFreeTalk(input: {
     summary: mockFreeTalkSummary(input.character, lastUser?.text ?? ''),
     live: false,
     failure: res.failure,
+  }
+}
+
+/* ---------------- [长短期记忆] 后台静默压缩 ---------------- */
+
+/** 同一条鱼同时只允许一次压缩在途，避免连发消息重复烧 Token */
+const memoryInflight = new Set<FatFishId>()
+
+/**
+ * 调后台把被滑动窗口丢弃的旧对话压成 ≤100 字摘要。
+ * 任何失败都返回 null，绝不抛给用户；压缩是增强层，不是聊天前置条件。
+ */
+export async function compactFreeTalkMemory(input: {
+  character: FatFishId
+  messages: FreeTalkMessage[]
+  signal?: AbortSignal
+}): Promise<string | null> {
+  try {
+    const prior = await getFreeTalkMemory(input.character)
+    const dropped = formatDroppedMessages(droppedMessages(input.messages))
+    if (!dropped && !prior?.summary) return null
+    const res = await askQueryAi({
+      system: '',
+      user: memoryCompressionPrompt(prior?.summary || '', dropped),
+      task: 'memory',
+      maxTokens: MEMORY_MAX_TOKENS,
+      noCache: true,
+      timeoutMs: 9_000,
+      signal: input.signal,
+    })
+    if (!res.ok) return null
+    return parseMemorySummary(res.content)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 每轮聊完后由页面 `void` 调用：满足阈值才压缩，失败则显式回到滑动窗口兜底。
+ * 返回是否真的写入了新摘要，便于冒烟观测；不阻塞 UI、不弹错误卡。
+ */
+export async function maybeCompactMemory(input: {
+  character: FatFishId
+  messages: FreeTalkMessage[]
+}): Promise<boolean> {
+  const trigger = shouldCompactMemory(input.messages)
+  if (!trigger.needed || memoryInflight.has(input.character)) return false
+  memoryInflight.add(input.character)
+  try {
+    const summary = await compactFreeTalkMemory(input)
+    if (!summary) {
+      /** 兜底契约：压缩失败 → 丢弃最老对话，只留最近 4 轮，当前对话继续 */
+      fallbackAfterCompressionFailure(input.messages)
+      return false
+    }
+    await putFreeTalkMemory({ characterId: input.character, summary, updatedAt: Date.now() })
+    return true
+  } catch {
+    fallbackAfterCompressionFailure(input.messages)
+    return false
+  } finally {
+    memoryInflight.delete(input.character)
   }
 }
