@@ -1,0 +1,17 @@
+{
+  "generatedAt": "2026-12-07T05:09:43.124Z",
+  "scope": "仅客观题题干原文、选项、答案字母，以及答题所需原文材料（passage/paragraphs/word_bank/英文听力文字稿）",
+  "excluded": [
+    "第三方参考答案文本",
+    "第三方解析与答案依据",
+    "sentence_insights",
+    "reference_translation / sentence_notes",
+    "听力文字稿中文译文",
+    "写作范文",
+    "来源溯源链接与 PDF 页码",
+    "kaoyan 考研卷整卷"
+  ],
+  "aiAnalysis": "解析与参考译文由本应用服务端 AI 生成，题库内第三方解析一字未进包",
+  "source": "local SQLite: C:/Users/Administrator/WorkBuddy/2026-11-09-22-14-29/.cache/cet6.db",
+  "audioNote": "听力音频未随包分发（单文件约 12MB）；题干与选项完整，文字稿随题呈现，可离线作答"
+}

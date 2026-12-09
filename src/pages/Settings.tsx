@@ -29,9 +29,13 @@ import { CloudSyncCard } from '../components/CloudSyncCard'
 import { FreeTalkMemorySettings } from '../components/FreeTalkMemorySettings'
 /** [真实 AI] 当前接入模式徽章：GET /.netlify/functions/chat 探测 + 会话内强制 Mock 开关 */
 import { AiModeBadge } from '../components/AiModeBadge'
+import { DataBackupSettings } from '../components/DataBackupSettings'
 /** [本地联调] 复用同一探测（60s 缓存，零额外网络请求）：后端 .env 就绪时不必再手填 Key */
 import { probeAiMode, type AiStatus } from '../services/aiStatus'
 import { useAbortableRequest } from '../hooks/useAbortableRequest'
+/** [大肥鱼二次元音声 / 友好建议] 服务端音色与练习目标，沿用既有 31 个键 */
+import { DEFAULT_TTS_VOICE, TTS_VOICE_OPTIONS } from '../lib/ttsCatalog'
+import { DEFAULT_FREE_TALK_GOAL, FREE_TALK_GOALS, isFreeTalkGoalId } from '../lib/freetalkCoaching'
 
 const LEVELS: CEFR[] = ['A1', 'A2', 'B1', 'B2', 'C1']
 const LEVEL_DESC: Record<CEFR, string> = {
@@ -281,6 +285,50 @@ export function Settings() {
           </label>
         </SettingsInline>
         <SettingsInline>
+          <label className="block text-xs font-bold text-ink">大肥鱼声线（服务端合成）
+            <select className="field mt-1.5" value={voicePrefs.global.ttsVoiceId || DEFAULT_TTS_VOICE}
+              data-testid="settings-tts-voice"
+              onChange={(e) => applyVoiceGlobal(app, { ttsVoiceId: e.target.value })}>
+              {TTS_VOICE_OPTIONS.map((v) => <option key={v.id} value={v.id}>{v.label} · {v.description}</option>)}
+            </select>
+            <span className="mt-1 block text-[11px] leading-relaxed text-muted">
+              网络不通时自动退回浏览器朗读；静音开关与自由对话页共用。
+            </span>
+          </label>
+          <span className="mt-2 block">
+            <Toggle checked={voicePrefs.global.ttsMuted === true}
+              onChange={(v) => applyVoiceGlobal(app, { ttsMuted: v })} label="大肥鱼静音" />
+          </span>
+        </SettingsInline>
+        <SettingsInline>
+          <p className="text-xs font-bold text-ink">自由对话练习目标</p>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+            语音直发后，胖鱼会按这个目标给一条鼓励式小建议；只看语速与停顿，不打分。
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="自由对话练习目标">
+            {FREE_TALK_GOALS.map((g) => {
+              const active = (isFreeTalkGoalId(settings.freetalkGoal)
+                ? settings.freetalkGoal : DEFAULT_FREE_TALK_GOAL) === g.id
+              return (
+                <button key={g.id} type="button"
+                  data-testid={`settings-freetalk-goal-${g.id}`}
+                  aria-pressed={active}
+                  onClick={() => patchSettings({ freetalkGoal: g.id })}
+                  className={active ? 'btn-primary !px-3 !py-1.5 !text-xs' : 'btn-ghost !px-3 !py-1.5 !text-xs'}>
+                  {g.label}
+                </button>
+              )
+            })}
+          </div>
+          <input className="field mt-2" placeholder="自定义目标（最多 40 字）"
+            data-testid="settings-freetalk-goal-custom"
+            value={settings.freetalkGoalCustom || ''}
+            onChange={(e) => patchSettings({
+              freetalkGoal: 'custom',
+              freetalkGoalCustom: e.target.value.slice(0, 40),
+            })} />
+        </SettingsInline>
+        <SettingsInline>
           <label className="block text-xs font-bold text-ink">识别口音（语音转文字用）
             <select className="field mt-1.5" value={settings.accent} onChange={(e) => patchSettings({ accent: e.target.value as SettingsType['accent'] })}>
               {ACCENTS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
@@ -456,6 +504,9 @@ export function Settings() {
         <SettingsRow emoji="🧭" iconTone="blue" title="本土资源库"
           subtitle="四个轨道的卡点练习在「学习」页进入；这里只管省份配置。"
           value="去资源库" onClick={() => navigate('chinaTrack')} />
+        <SettingsRow emoji="📝" iconTone="coral" title="CET 历年真题"
+          subtitle="下载四六级离线真题包，逐题演练；解析由我们自己的服务端 AI 生成。"
+          value="去真题库" onClick={() => navigate('cetExamLibrary')} />
         <SettingsInline><ProvinceConfig /></SettingsInline>
       </SettingsGroup>
 
@@ -556,6 +607,9 @@ export function Settings() {
       {/* [阶段 5] 离线包存储管理 + 许可与来源（CC BY 4.0 署名常驻） */}
       <OfflinePackSettings notify={notify} />
 
+      {/* [健壮性巡检] 数据备份：导出全部 localStorage + 6 个 IndexedDB 库 */}
+      <DataBackupSettings notify={notify} />
+
       {/* 数据管理：危险操作单独一组 */}
       <SettingsGroup title="数据管理" danger>
         <SettingsRow icon="trash" iconTone="coral" title="数据管理"
@@ -577,7 +631,9 @@ export function Settings() {
               /** [China Learner Track 新增] 第 29 个键 */
               'lingua_china_track',
               /** [CEFR 等级层新增] 第 30 个键 */
-              'lingua_level_preference'].map((k) => (
+              'lingua_level_preference',
+              /** [对话语音层新增] 第 31 个键 */
+              'lingua_voice_preferences'].map((k) => (
               <code key={k} className="break-all rounded-lg bg-brand-50/70 px-2 py-1.5 text-[10px] text-brand-600">{k}</code>
             ))}
           </div>

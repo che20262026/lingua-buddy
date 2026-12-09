@@ -27,11 +27,22 @@ import type { FatFishAccent } from '../freetalkTypes'
 import type { VoiceNotice } from '../components/VoiceSupportDialog'
 import { detectVoiceEnvironment, unsupportedVoiceMessage } from '../lib/mobileVoice'
 
+/** 转写完成时的原始音频线索：调用方可据此提取声学特征，hook 自身不做评测 */
+export interface VoiceDictationCapture {
+  /** 本地录音通道有 Blob；浏览器识别通道没有 */
+  blob?: Blob
+  durationMs: number
+  transcript: string
+  source: 'recording' | 'recognition'
+}
+
 export interface VoiceDictationOptions {
   /** 识别语言：与朗读口音同源（en-US / en-GB / en-AU） */
   accent: FatFishAccent
   /** 拿到最终文字：调用方负责追加进输入框 */
   onTranscript: (text: string) => void
+  /** 拿到音频 / 时长线索，供友好建议提取语速与停顿统计 */
+  onAudioCaptured?: (capture: VoiceDictationCapture) => void
   /** 开始听写前：掐断正在朗读的 TTS */
   onBeforeListen?: () => void
   /** 听写结束（成功 / 失败 / 取消都算）：调用方可恢复挂起的朗读 */
@@ -84,6 +95,8 @@ export function useVoiceDictation(options: VoiceDictationOptions): VoiceDictatio
   const recordingRef = useRef<RecordingHandle | null>(null)
   /** 每次开麦领一个 epoch：卸载 / 切角色 / 重开后，旧回调一律作废 */
   const epochRef = useRef(0)
+  /** 本轮开麦时刻：识别通道没有音频 Blob，用它估时长 */
+  const startedAtRef = useRef(0)
   /** 是否已因识别失败切到录音（防止 onError 与 onEnd 各触发一次降级） */
   const fellBackRef = useRef(false)
   const optionsRef = useRef(options)
@@ -146,7 +159,15 @@ export function useVoiceDictation(options: VoiceDictationOptions): VoiceDictatio
         if (epoch !== epochRef.current) return
         if (res.ok) {
           const clean = res.text.trim()
-          if (clean) optionsRef.current.onTranscript(clean)
+          if (clean) {
+            optionsRef.current.onAudioCaptured?.({
+              blob: result.blob,
+              durationMs: res.durationMs || Date.now() - startedAtRef.current,
+              transcript: clean,
+              source: 'recording',
+            })
+            optionsRef.current.onTranscript(clean)
+          }
           setNote(`已从录音转成文字：「${clean}」——确认后点发送。`)
         } else {
           setNote(failureNote(res.failure))
@@ -161,6 +182,13 @@ export function useVoiceDictation(options: VoiceDictationOptions): VoiceDictatio
       /* reason 仅用于诊断留痕，不回显给用户（用统一友好文案） */
       void reason
     } else {
+      /* [健壮性] getUserMedia 异步期间若用户卸载 / 切角色 / 再点一次，epoch 已变：
+         这台刚拿到的录音器没进 ref、release() 也够不着它 —— 必须就地 cancel，
+         否则浏览器录音指示灯长亮，麦克风被独占。 */
+      if (handle) {
+        try { handle.cancel() } catch { /* 已释放 */ }
+      }
+      if (epoch !== epochRef.current) return // 卸载 / 新会话：不再写 already-unmounted state
       setNote('录音未能启动，请检查麦克风权限，或直接用文字输入。')
       setNotice({
         title: '麦克风没能启动',
@@ -187,6 +215,7 @@ export function useVoiceDictation(options: VoiceDictationOptions): VoiceDictatio
     const mobile = detectVoiceEnvironment()
     optionsRef.current.onBeforeListen?.()
     const epoch = ++epochRef.current
+    startedAtRef.current = Date.now()
     fellBackRef.current = false
     setNotice(null)
 
@@ -240,7 +269,14 @@ export function useVoiceDictation(options: VoiceDictationOptions): VoiceDictatio
       onResult: (t, meta) => {
         if (epoch !== epochRef.current) return
         const clean = t.trim()
-        if (clean) optionsRef.current.onTranscript(clean)
+        if (clean) {
+          optionsRef.current.onAudioCaptured?.({
+            durationMs: Date.now() - startedAtRef.current,
+            transcript: clean,
+            source: 'recognition',
+          })
+          optionsRef.current.onTranscript(clean)
+        }
         listeningRef.current = null
         setListening(false)
         setInterim('')

@@ -22,6 +22,7 @@ import {
 } from '../lib/freetalkMemory'
 import { getFreeTalkMemory, putFreeTalkMemory } from '../lib/freetalkMemoryDb'
 import { askQueryAi } from './queryAi'
+import type { FreeTalkAudioStats, FreeTalkGoalId } from '../lib/freetalkCoaching'
 
 /** 全应用唯一的自由对话端点（Netlify 生产与本地 Vite 代理同一路径，不做 rewrite） */
 export const FREETALK_ENDPOINT = '/.netlify/functions/freetalk'
@@ -47,6 +48,8 @@ export interface FreeTalkTurnResult {
   live: boolean
   /** 失败时的分类信息；live=true 时为 undefined */
   failure?: FreeTalkFailure
+  /** 语音轮次附带的鼓励式小建议；无目标 / 无音频时不返回 */
+  tip?: string
 }
 
 export interface FreeTalkSummaryResult {
@@ -215,6 +218,13 @@ async function request(
   }
 }
 
+export interface FreeTalkCoachingInput {
+  goalId: FreeTalkGoalId
+  goalCustom?: string
+  stats: FreeTalkAudioStats
+  transcript: string
+}
+
 /** 闲聊一轮 */
 export async function sendFreeTalkTurn(input: {
   character: FatFishId
@@ -222,6 +232,8 @@ export async function sendFreeTalkTurn(input: {
   messages: FreeTalkMessage[]
   /** [长短期记忆] 该角色此前的压缩摘要，服务端并入 system 的事实参考段 */
   memorySummary?: string
+  /** [友好建议] 仅在语音轮次携带；文字轮次完全维持旧请求形状 */
+  coaching?: FreeTalkCoachingInput
   signal?: AbortSignal
 }): Promise<FreeTalkTurnResult> {
   const res = await request({
@@ -230,11 +242,13 @@ export async function sendFreeTalkTurn(input: {
     mode: 'chat',
     messages: toWire(input.messages),
     memorySummary: String(input.memorySummary || '').slice(0, 300),
+    ...(input.coaching ? { coaching: input.coaching } : {}),
   }, input.signal)
 
   if (res.ok) {
     const reply = typeof res.data.reply === 'string' ? res.data.reply.trim() : ''
-    if (reply) return { reply, live: true }
+    const tip = typeof res.data.tip === 'string' ? res.data.tip.trim() : ''
+    if (reply) return { reply, live: true, ...(tip ? { tip } : {}) }
   }
   const lastUser = [...input.messages].reverse().find((m) => m.role === 'user')
   return {

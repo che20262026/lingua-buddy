@@ -9,6 +9,7 @@
  */
 
 import type { LevelCefr } from './levelTypes'
+import { DEFAULT_TTS_VOICE } from './lib/ttsCatalog'
 
 /* ---------------- 音色偏好 ---------------- */
 
@@ -26,6 +27,10 @@ export interface VoiceGlobalSettings {
   rate: number
   /** 音高 0.8 – 1.2 */
   pitch: number
+  /** 大肥鱼服务端 TTS 音色（Edge ShortName）；不占新 localStorage 键，复用本对象 */
+  ttsVoiceId?: string
+  /** 大肥鱼朗读总静音开关 */
+  ttsMuted?: boolean
 }
 
 export interface CharacterVoiceBinding {
@@ -49,6 +54,8 @@ export const DEFAULT_VOICE_PREFERENCES: VoicePreferences = {
     voiceURI: '',
     rate: 1,
     pitch: 1,
+    ttsVoiceId: DEFAULT_TTS_VOICE,
+    ttsMuted: false,
   },
   perCharacter: {},
   lastUpdatedAt: '',

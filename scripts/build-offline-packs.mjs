@@ -478,6 +478,16 @@ async function main() {
         licenseUrl: '',
         modifications: '俄语词条来自项目自写 RU_A1_SEED / RU_A2_SEED（含 EXTRA）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。',
       },
+      {
+        id: 'Badestrand/russian-dictionary',
+        name: 'OpenRussian.org dictionary contributors',
+        url: 'https://github.com/Badestrand/russian-dictionary',
+        license: 'CC BY-SA 4.0',
+        licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+        contentLicenseUrl: 'https://github.com/akinakkusru-max/russian-word-mcp/blob/main/DATA_LICENSE.md',
+        modifications: '独立清单 offline-packs/ru/manifest.json 由 scripts/parse-ru-dictionary.js 生成；从 dictionary.json.gz 提取 w/pos/en/f/i，保留源重音与变位，英文释义兜底，按上游顺序近似分 A1–C2。本脚本不生成也不覆盖该独立清单。',
+        attribution: 'OpenRussian.org dictionary via Badestrand/russian-dictionary — CC BY-SA 4.0',
+      },
     ],
     excluded: [
       {

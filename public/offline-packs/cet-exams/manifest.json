@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 1,
+  "generatedAt": "2026-12-07T05:09:43.124Z",
+  "kind": "cet-exam",
+  "encoding": "JSONL + gzip (one entry per line; file extension .jsonl.pkg avoids static-server double decompression)",
+  "requiresClientSideGunzip": true,
+  "maxPackBytes": 2097152,
+  "primaryManifest": "../manifest.json",
+  "sourceDb": "cet6.db",
+  "stats": {
+    "totalPapersInDb": 168,
+    "keptPapers": 122,
+    "excludedKaoyanPapers": 46,
+    "totalQuestionsInDb": 8341,
+    "keptQuestions": 6089,
+    "materialsInDb": 1206,
+    "keptMaterials": 680,
+    "records": 333,
+    "questions": 5967,
+    "answered": 5845,
+    "noAnswer": 122,
+    "droppedWriting": 122,
+    "droppedNoStem": 0,
+    "droppedNoOptions": 0,
+    "droppedBadPaperKey": 0,
+    "removedFields": {}
+  },
+  "packages": [
+    {
+      "id": "cet4-2020-2026",
+      "kind": "cet-exam",
+      "examType": "CET4",
+      "years": [
+        2020,
+        2026
+      ],
+      "recordCount": 138,
+      "questionCount": 2576,
+      "file": "cet4-2020-2026.jsonl.pkg",
+      "bytes": 783368,
+      "rawBytes": 3295974,
+      "sha256": "09108cf983c0b0fbc7648b22aef49267367c6889d5b566158a7803a1ee9d0d7d",
+      "rawSha256": "acbc07c7c5cc26534058cb175f7e0505f8b8410f572ce23bde50f0c0e400fe8c",
+      "title": "CET4 2020–2026 历年真题"
+    },
+    {
+      "id": "cet6-2015-2026",
+      "kind": "cet-exam",
+      "examType": "CET6",
+      "years": [
+        2015,
+        2026
+      ],
+      "recordCount": 195,
+      "questionCount": 3391,
+      "file": "cet6-2015-2026.jsonl.pkg",
+      "bytes": 1024349,
+      "rawBytes": 4616642,
+      "sha256": "98b19cae42566d2b8764b4c9cd53016ae94138318c39f1220dd07536840ef51f",
+      "rawSha256": "56d4816bfefd3279127a7fc32b69b49ce2c11d9f8faa4618dff60827b10705dd",
+      "title": "CET6 2015–2026 历年真题"
+    }
+  ]
+}

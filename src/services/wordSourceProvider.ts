@@ -37,9 +37,25 @@ export function levelToDeckId(lang: 'en' | 'ru', level: string): DeckId {
   return map[l] || 'senior_5000'
 }
 
+/** [OpenRussian] forms 的 54 槽位 → S2 语法卡六格；槽位缺失不写空壳 */
+function casesFromForms(forms?: Record<string, string[]>): WordEntry['cases'] | undefined {
+  if (!forms) return undefined
+  const slot = (key: string): string => (forms[key]?.[0] ? forms[key][0] : '')
+  const cases = {
+    nom: slot('sg_nom'), gen: slot('sg_gen'), dat: slot('sg_dat'),
+    acc: slot('sg_acc'), ins: slot('sg_inst'), pre: slot('sg_prep'),
+  }
+  // 只有真正取到至少一个格位才挂 cases，避免动词/形容词渲染空卡片
+  return Object.values(cases).some(Boolean) ? cases : undefined
+}
+
 /** LexiconEntry → WordEntry；tags[0] 必须是 deckId（initProgress 据此归档） */
 export function lexiconToWordEntry(e: LexiconEntry, deckId: DeckId): WordEntry {
   const source = `pack:${e.lang}:${e.level}`
+  const isRu = e.lang === 'ru'
+  // 重音写法：OpenRussian 在 ipaOrStress 保留原词重音；旧包没有则回退 lemma
+  const accented = isRu ? (e.ipaOrStress || e.lemma || '') : ''
+  const cases = isRu ? casesFromForms(e.forms) : undefined
   return {
     word: e.lemmaNormalized,
     phonetic: e.ipaOrStress ? `/${e.ipaOrStress}/` : '',
@@ -53,8 +69,13 @@ export function lexiconToWordEntry(e: LexiconEntry, deckId: DeckId): WordEntry {
     imageAlt: `Illustration for ${e.lemma}`,
     imageUrl: '',
     collocations: e.synonyms || [],
-    language: e.lang === 'ru' ? 'ru' : 'en',
+    language: isRu ? 'ru' : 'en',
     level: e.level,
+    ...(isRu && accented ? {
+      wordAccented: accented,
+      pronunciationTip: `俄语重音：${accented}`,
+    } : {}),
+    ...(cases ? { cases } : {}),
   }
 }
 

@@ -42,6 +42,7 @@ const { invokeChat } = await import('./netlify/functions/chat.ts')
 const { invokeEvaluate } = await import('./netlify/functions/evaluate.ts')
 const { invokeFreetalk } = await import('./netlify/functions/freetalk.ts')
 const { invokeTranscribe } = await import('./netlify/functions/transcribe.ts')
+const { invokeTts } = await import('./netlify/functions/tts.ts')
 /** 人设表：假上游要用它给自由对话生成「还是那条鱼」的回复 */
 const { FAT_FISH_CHARACTERS } = await import('./src/data/fatFishCharacters.ts')
 
@@ -122,7 +123,7 @@ app.get('/api/health', (_req, res) => {
     port: PORT,
     configured: Boolean(String(process.env.LLM_API_KEY || '').trim()),
     mockUpstream: useMockUpstream,
-    endpoints: ['/api/health', '/.netlify/functions/chat', '/.netlify/functions/evaluate', '/.netlify/functions/freetalk', '/.netlify/functions/transcribe', '/api/chat (legacy)'],
+    endpoints: ['/api/health', '/.netlify/functions/chat', '/.netlify/functions/evaluate', '/.netlify/functions/freetalk', '/.netlify/functions/transcribe', '/.netlify/functions/tts', '/api/chat (legacy)'],
   })
 })
 
@@ -278,10 +279,38 @@ app.all(['/.netlify/functions/transcribe'], async (req, res) => {
   }
 })
 
+/**
+ * [大肥鱼音色] 第五个函数端点：复用 netlify/functions/tts.ts 的 invokeTts。
+ * --mock 模式注入一个必然失败的 synth：前端收到 fallback:true 后自动退回
+ * 浏览器原生朗读，零外网也能验证「降级不打断聊天」这条链路。
+ */
+app.all(['/.netlify/functions/tts'], async (req, res) => {
+  try {
+    /* 与其余四个端点同一套头归一化；复用变量名，冻结断言里的四处计数不受影响 */
+    const ttsHeaders = toClientHeaders(req)
+    const result = await invokeTts(
+      { method: req.method, body: req.body, headers: ttsHeaders },
+      useMockUpstream
+        ? { synth: async () => { throw new Error('本地假上游不提供合成音频') } }
+        : undefined,
+    )
+    res.status(result.statusCode)
+    for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value)
+    res.end(result.body)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (!res.headersSent) {
+      res.status(503).json({ ok: false, fallback: true, error: `本地后端异常：${message}` })
+    } else {
+      res.end()
+    }
+  }
+})
+
 app.use((_req, res) => {
   res.status(404).json({
     ok: false, fallback: true,
-    error: '未知接口；本地仅提供 /api/health、/.netlify/functions/chat、/.netlify/functions/evaluate、/.netlify/functions/freetalk、/.netlify/functions/transcribe 与 legacy /api/chat',
+    error: '未知接口；本地仅提供 /api/health、/.netlify/functions/chat、/.netlify/functions/evaluate、/.netlify/functions/freetalk、/.netlify/functions/transcribe、/.netlify/functions/tts 与 legacy /api/chat',
   })
 })
 
@@ -307,6 +336,7 @@ const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/evaluate  （AI 发音评测）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/freetalk  （大肥鱼自由对话）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/transcribe  （语音转写 · DeepSeek ASR）`)
+  console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/tts  （大肥鱼音色 · Edge TTS）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/api/chat  （legacy 兼容）`)
   console.log(`[LOCAL-SERVER] 模式: ${mode}`)
   console.log('[LOCAL-SERVER] Vite dev 的 /.netlify/functions 与 /api 已代理到 http://127.0.0.1:' + PORT)

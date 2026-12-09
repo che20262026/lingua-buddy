@@ -43,6 +43,8 @@ const BASE = (() => {
   catch { return './' }
 })()
 const MANIFEST_URL = 'offline-packs/manifest.json'
+/** [OpenRussian] 独立词库清单；合并进返回对象，绝不写回主 manifest（17 条被冒烟冻结） */
+const RU_MANIFEST_URL = 'offline-packs/ru/manifest.json'
 const PACK_DIR = 'offline-packs/'
 const BATCH_SIZE = 500
 const DEFAULT_CHUNK_SIZE = 64 * 1024
@@ -138,6 +140,23 @@ const decompressor = () => testHooks.decompressor ?? defaultDecompressor
 const hasher = () => testHooks.hasher ?? defaultHasher
 const parser = () => testHooks.parser ?? defaultParser
 const estimate = () => testHooks.estimate ?? defaultEstimate
+
+/**
+ * [性能] 解压 + 逐行 JSON.parse 优先在 Worker 完成；Worker 不可用（jsdom / 老浏览器）
+ * 或解码失败时回退主线程原路径。测试钩子（decompressor / parser）始终最高优先级，
+ * 冒烟替身契约零改动。
+ */
+export async function decodeEntries(bytes: Uint8Array, gzip: boolean, packId: string): Promise<LexiconEntry[]> {
+  if (!testHooks.decompressor && !testHooks.parser) {
+    try {
+      const { decodePackInWorker } = await import('../lib/packDecoderClient')
+      const { rows } = await decodePackInWorker(bytes, gzip)
+      return rows.map((r) => ({ ...(r as LexiconEntry), packId }))
+    } catch { /* 回退下方主线程路径 */ }
+  }
+  const text = gzip ? await decompressor()(bytes) : new TextDecoder().decode(bytes)
+  return parser()(text, packId)
+}
 
 /* ---------------- 取消/暂停：模块级 controller 表 ---------------- */
 
@@ -246,6 +265,18 @@ export async function fetchManifest(): Promise<PackManifest> {
   const text = new TextDecoder().decode(bytes)
   const parsed = JSON.parse(text) as PackManifest
   if (!Array.isArray(parsed.packages)) throw new Error('manifest 格式错误')
+  // 独立清单只读合并：新词源不写进主 manifest，避免破坏 17 条冻结断言与去重统计。
+  // 独立清单拉取失败（未生成 / 网络问题）时静默跳过，主词库链路不受影响。
+  try {
+    const ru = await fetcher()(`${BASE}${RU_MANIFEST_URL}`)
+    const ruManifest = JSON.parse(new TextDecoder().decode(ru.bytes)) as PackManifest
+    if (Array.isArray(ruManifest.packages)) {
+      const ids = new Set(parsed.packages.map((p) => p.id))
+      for (const item of ruManifest.packages) {
+        if (item.lang === 'ru' && !ids.has(item.id)) parsed.packages.push(item)
+      }
+    }
+  } catch { /* 独立清单不存在时保持旧行为 */ }
   manifestCache = parsed
   return parsed
 }
@@ -407,10 +438,8 @@ const realService: OfflinePackService = {
         return { ok: false, packId, code: 'ABORTED', entriesWritten: 0, message: '已取消' }
       }
 
-      report('decompressing')
       // 兼容两种部署：① 正常返回 gzip 字节；② 服务器自动解压后返回明文 JSONL
       const gzipped = isGzipBytes(bytes)
-      const text = gzipped ? await decompressor()(bytes) : new TextDecoder().decode(bytes)
 
       report('verifying')
       const verified = await verifyOrRedownload(
@@ -427,8 +456,10 @@ const realService: OfflinePackService = {
         return { ok: false, packId, code: 'CHECKSUM_FAILED', entriesWritten: 0, message: '校验失败，请稍后重试' }
       }
 
+      report('decompressing')
+      /* [性能] 解压 + JSON.parse 在 Worker 完成，主线程只收结构化行数组再按批写库 */
+      const entries = await decodeEntries(bytes, gzipped, packId)
       report('writing')
-      const entries = await parser()(text, packId)
       const written = await writeEntries(entries, packId)
       await putPack({
         id: packId, lang: item.lang, level: item.level, count: written, file: item.file,

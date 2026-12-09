@@ -11,6 +11,9 @@ import { useFatFishVoice } from '../hooks/useFatFishVoice'
 import { useDesktopPet } from '../hooks/useDesktopPet'
 import { useVoiceDictation } from '../hooks/useVoiceDictation'
 import { useAbortableRequest } from '../hooks/useAbortableRequest'
+import { useTailWindow } from '../lib/useVirtualWindow'
+import { TTS_VOICE_OPTIONS, DEFAULT_TTS_VOICE } from '../lib/ttsCatalog'
+import { applyVoiceGlobal } from '../services/voicePreferences'
 import { ThinkingSkeleton } from '../components/ThinkingSkeleton'
 import { AiErrorCard } from '../components/AiErrorCard'
 import { VoiceSupportDialog } from '../components/VoiceSupportDialog'
@@ -19,6 +22,13 @@ import { Icon } from '../components/ui'
 import { cn, uid } from '../lib/utils'
 import { todayKey } from '../lib/storage'
 import { XP_RULES } from '../growthTypes'
+import { getIeltsLevel } from '../data/ieltsLevels'
+import { assessRecording, transcriptMetrics } from '../services/voiceAssessor'
+import {
+  DEFAULT_FREE_TALK_GOAL, FREE_TALK_GOALS, friendlyTipFromStats, isFreeTalkGoalId, normalizeAudioStats,
+  type FreeTalkAudioStats, type FreeTalkGoalId,
+} from '../lib/freetalkCoaching'
+import type { VoiceDictationCapture } from '../hooks/useVoiceDictation'
 
 /**
  * 大肥鱼自由对话
@@ -44,7 +54,8 @@ const FAILURE_TO_CODE: Record<FreeTalkFailure['reason'], AiErrorCode> = {
 const ACCENTS: FatFishAccent[] = ['en-US', 'en-GB', 'en-AU']
 
 export function FreeTalk() {
-  const { awardXp, notify } = useApp()
+  const app = useApp()
+  const { awardXp, notify } = app
   const { nextSignal, isMounted } = useAbortableRequest()
 
   /** 当前角色 */
@@ -53,6 +64,8 @@ export function FreeTalk() {
   const [accent, setAccent] = useState<FatFishAccent>('en-US')
   /** 对话记录（会话内内存态，不写 localStorage —— 这是个沙盒，不是学习记录） */
   const [messages, setMessages] = useState<FreeTalkMessage[]>([])
+  /** [性能] 超长会话只渲染最近 200 条，避免上千 DOM 节点；常规会话下 visible === messages */
+  const { visible: visibleMessages } = useTailWindow(messages, 200)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
@@ -64,9 +77,36 @@ export function FreeTalk() {
   const bottomRef = useRef<HTMLDivElement>(null)
   /** 上一句用户输入，供「重试」复用 */
   const lastInputRef = useRef('')
+  /** [语音直发] 只有点这个按钮才自动发；原麦克风永远只转文字 */
+  const autoSendRef = useRef(false)
+  const lastCaptureRef = useRef<VoiceDictationCapture | null>(null)
+  const statsPromiseRef = useRef<Promise<FreeTalkAudioStats> | null>(null)
+  /** 延迟绑定 send，避免听写 hook 的回调闭包落在 send 定义之前 */
+  const sendRef = useRef<(raw: string, stats?: FreeTalkAudioStats) => void>(() => {})
+  const goalId: FreeTalkGoalId = isFreeTalkGoalId(app.data.settings.freetalkGoal)
+    ? app.data.settings.freetalkGoal as FreeTalkGoalId
+    : DEFAULT_FREE_TALK_GOAL
+  const goalCustom = String(app.data.settings.freetalkGoalCustom || '').slice(0, 40)
+
+  /** 复用 VoiceAssessmentAgent 的声学引擎，只取节奏统计，不把 Band / 分数带进闲聊 */
+  const extractStats = useCallback(async (capture: VoiceDictationCapture): Promise<FreeTalkAudioStats> => {
+    const level = getIeltsLevel(app.data.settings.ieltsLevel)
+    if (capture.blob) {
+      const report = await assessRecording(capture.blob, {
+        level, source: 'recording', transcript: capture.transcript,
+      })
+      if (report) return normalizeAudioStats(report.metrics)
+    }
+    return normalizeAudioStats(transcriptMetrics(capture.transcript, capture.durationMs))
+  }, [app.data.settings.ieltsLevel])
 
   const character = findFatFishCharacter(characterId) ?? FAT_FISH_CHARACTERS[0]
-  const voice = useFatFishVoice({ accent, rate: character.voice.rate, pitch: character.voice.pitch })
+  /** [二次元音声] TTS 音色与静音开关复用第 31 键；服务端失败内部自动退回原生朗读 */
+  const ttsVoiceId = app.data.voicePreferences.global.ttsVoiceId || DEFAULT_TTS_VOICE
+  const ttsMuted = app.data.voicePreferences.global.ttsMuted === true
+  const voice = useFatFishVoice({
+    accent, rate: character.voice.rate, pitch: character.voice.pitch, ttsVoiceId, ttsMuted,
+  })
 
   /**
    * [Desktop Pet] 状态机只吃两个既有信号：
@@ -87,6 +127,25 @@ export function FreeTalk() {
     accent,
     onTranscript: (spoken) => setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken)),
     onBeforeListen: () => voice.stop(),
+    onAudioCaptured: (capture) => {
+      lastCaptureRef.current = capture
+      statsPromiseRef.current = extractStats(capture)
+    },
+    onSettled: () => {
+      if (!autoSendRef.current) return
+      autoSendRef.current = false
+      const capture = lastCaptureRef.current
+      lastCaptureRef.current = null
+      if (!capture?.transcript) {
+        notify('这次没听清楚，可以直接打字再发～')
+        return
+      }
+      void (async () => {
+        const stats = statsPromiseRef.current ? await statsPromiseRef.current : normalizeAudioStats(null)
+        statsPromiseRef.current = null
+        sendRef.current(capture.transcript, stats)
+      })()
+    },
   })
 
   /** 主题变量：换角色时整页配色跟着换，组件代码一行不动 */
@@ -116,8 +175,8 @@ export function FreeTalk() {
     setSummary(null)
   }, [dictation, voice])
 
-  /** 发一轮 */
-  const send = useCallback(async (raw?: string) => {
+  /** 发一轮；stats 只在语音直发时传入，文字轮次的请求形状完全不变 */
+  const send = useCallback(async (raw?: string, stats?: FreeTalkAudioStats) => {
     const value = (raw ?? text).trim()
     /* 听写中禁止发送：半句话发出去体验很差，先让用户说完 / 停止 */
     if (!value || sending || summarizing || dictation.listening || dictation.recording) return
@@ -129,7 +188,7 @@ export function FreeTalk() {
     /** 重试中：新一轮开始就复位，否则错误卡的按钮会一直停在「正在重试…」 */
     setRetrying(false)
 
-    const userMsg: FreeTalkMessage = { id: uid('ft'), role: 'user', text: value, at: Date.now() }
+    const userMsg: FreeTalkMessage = { id: uid('ft'), role: 'user', text: value, at: Date.now(), voice: Boolean(stats) }
     const history: FreeTalkMessage[] = [...messages, userMsg]
     setMessages(history)
 
@@ -137,28 +196,34 @@ export function FreeTalk() {
     /* [Token 治理] 第 2 轮起短寒暄走本地人设回复；首轮不拦，充分展示角色性格 */
     const cheap = shouldUseLocalMock(value, Math.floor(messages.length / 2))
     const memory = cheap ? null : await getFreeTalkMemory(characterId)
+    const localTip = stats ? friendlyTipFromStats(goalId, stats, value) : undefined
     const result: FreeTalkTurnResult = cheap
-      ? { reply: mockFreeTalkReply(characterId, value), live: false }
+      ? { reply: mockFreeTalkReply(characterId, value), live: false, tip: localTip }
       : await sendFreeTalkTurn({
         character: characterId,
         accent,
         messages: history,
         memorySummary: memory?.summary || '',
+        ...(stats ? { coaching: { goalId, goalCustom, stats, transcript: value } } : {}),
         signal,
       })
     /* await 之后的唯一闸门：组件已卸载或请求被取消，后续渲染全部跳过 */
     if (!isMounted() || signal.aborted) return
 
-    const aiMsg: FreeTalkMessage = { id: uid('ft'), role: 'ai', text: result.reply, at: Date.now() }
+    const aiMsg: FreeTalkMessage = {
+      id: uid('ft'), role: 'ai', text: result.reply, at: Date.now(),
+      voice: Boolean(stats), tip: stats ? (result.tip || localTip) : undefined,
+    }
     setMessages([...history, aiMsg])
     /** [长短期记忆] 后台静默压缩：满足阈值才发，失败只回滑动窗口，不阻塞输入也不弹错误 */
     void maybeCompactMemory({ character: characterId, messages: history })
     setSending(false)
     if (result.failure) setFailure(result.failure)
 
-    /* 自动朗读：角色专属动作动画由 speakingKey 触发 */
-    if (voice.supported) voice.speak(aiMsg.id, aiMsg.text)
-  }, [accent, characterId, dictation.listening, dictation.recording, isMounted, messages, nextSignal, sending, summarizing, text, voice])
+    /* 自动朗读：服务端声线失败时 hook 内部自动退回浏览器朗读；静音开关由 hook 统一裁决 */
+    void voice.speak(aiMsg.id, aiMsg.text)
+  }, [accent, characterId, dictation.listening, dictation.recording, goalCustom, goalId, isMounted, messages, nextSignal, sending, summarizing, text, voice])
+  sendRef.current = (raw, stats) => { void send(raw, stats) }
 
   /** 结束并总结：让 AI 以当前角色的口吻交一份 { feeling, pronunciation } */
   const finish = useCallback(async () => {
@@ -192,6 +257,9 @@ export function FreeTalk() {
   const reset = useCallback(() => {
     dictation.cancel()
     voice.stop()
+    autoSendRef.current = false
+    lastCaptureRef.current = null
+    statsPromiseRef.current = null
     setMessages([])
     setSummary(null)
     setFailure(null)
@@ -290,9 +358,66 @@ export function FreeTalk() {
         )}
         {!voice.supported && (
           <p className="mt-2 text-[10px] leading-relaxed text-muted">
-            当前浏览器不支持语音合成，朗读控件已隐藏；文字聊天完全不受影响。
+            当前浏览器不支持原生语音合成；服务端声线仍可朗读，文字聊天完全不受影响。
           </p>
         )}
+
+        {/* [二次元音声] 服务端 Edge TTS：音色与静音都写进既有音色偏好，不新增 localStorage 键 */}
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-black/5 pt-3">
+          <label htmlFor="freetalk-tts-voice" className="text-[11px] font-bold text-muted">声线</label>
+          <select
+            id="freetalk-tts-voice"
+            data-testid="freetalk-tts-voice"
+            value={ttsVoiceId}
+            onChange={(e) => applyVoiceGlobal(app, { ttsVoiceId: e.target.value })}
+            className="min-h-[36px] max-w-[190px] flex-1 rounded-xl border border-white/80 bg-white/85 px-2 text-[11px] font-bold text-ink">
+            {TTS_VOICE_OPTIONS.map((v) => (
+              <option key={v.id} value={v.id}>{v.label} · {v.description}</option>
+            ))}
+          </select>
+          <button type="button" onClick={() => applyVoiceGlobal(app, { ttsMuted: !ttsMuted })}
+            data-testid="freetalk-tts-mute" aria-pressed={ttsMuted}
+            className={cn(
+              'min-h-[36px] rounded-xl border px-3 text-[11px] font-bold transition',
+              ttsMuted
+                ? 'border-transparent bg-ink text-white'
+                : 'border-white/80 bg-white/85 text-muted hover:text-ink',
+            )}>
+            {ttsMuted ? '已静音' : '静音'}
+          </button>
+        </div>
+        <p className="mt-1.5 text-[10px] leading-relaxed text-muted">
+          {ttsMuted
+            ? '已静音：大肥鱼只显示文字，不出声。'
+            : voice.mode === 'native'
+              ? '服务端声线暂不可用，已自动改用浏览器朗读。'
+              : '声线由服务端合成；网络不通时自动改用浏览器朗读。'}
+        </p>
+
+        {/* [练习目标] 语音直发后据此给鼓励式建议；复用设置键，不新增 localStorage 键 */}
+        <div className="mt-3 border-t border-black/5 pt-3">
+          <p className="text-[11px] font-bold text-muted">练习目标（发语音后给小建议）</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="选择练习目标">
+            {FREE_TALK_GOALS.map((g) => (
+              <button key={g.id} type="button"
+                data-testid={`freetalk-goal-${g.id}`}
+                aria-pressed={goalId === g.id}
+                onClick={() => app.update((prev) => ({
+                  ...prev, settings: { ...prev.settings, freetalkGoal: g.id },
+                }))}
+                className={cn(
+                  'min-h-[34px] rounded-xl px-2.5 text-[11px] font-bold transition',
+                  goalId === g.id ? 'text-white shadow-soft' : 'bg-white/80 text-muted hover:text-ink',
+                )}
+                style={goalId === g.id ? { background: character.theme.accent } : undefined}>
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[10px] leading-relaxed text-muted">
+            建议只看语速与停顿这类可测节奏，不冒充发音评分；完整自定义目标在「设置」里。
+          </p>
+        </div>
       </section>
 
       {/* ---------------- 消息流 ---------------- */}
@@ -307,7 +432,7 @@ export function FreeTalk() {
           </div>
         )}
 
-        {messages.map((m, i) => {
+        {visibleMessages.map((m, i) => {
           if (m.role === 'user') {
             return (
               <div key={m.id} className="flex animate-in flex-col items-end">
@@ -326,8 +451,9 @@ export function FreeTalk() {
                 <p className="mb-1 text-[10px] font-bold text-muted">
                   {character.name} · {FAT_FISH_ACCENT_LABELS[accent]}
                 </p>
-                <div className={cn('ff-msg-pop ff-bubble relative rounded-3xl rounded-tl-lg border px-4 py-3 shadow-card',
-                  speaking && 'ring-2 ring-offset-1')}
+                <div data-testid="freetalk-audio-bubble"
+                  className={cn('ff-msg-pop ff-bubble ff-audio-bubble relative rounded-3xl rounded-tl-lg border px-4 py-3 shadow-card',
+                    speaking && 'ring-2 ring-offset-1')}
                   style={speaking ? { boxShadow: `0 0 0 3px ${character.theme.glow}` } : undefined}>
                   {/* 角色彩蛋：只挂最后一条，避免长会话里 N 条历史消息常驻 2N 个无限动画；
                       纯装饰，不参与朗读与无障碍树。aria-hidden + pointer-events:none 不拦点击。 */}
@@ -358,13 +484,16 @@ export function FreeTalk() {
                       ))}
                     </span>
                   )}
-                  {voice.supported && (
+                  {!ttsMuted && (
                     <div className="mt-2 flex items-center gap-3 border-t border-black/5 pt-2">
-                      <button type="button" onClick={() => voice.speak(m.id, m.text)}
+                      <button type="button" onClick={() => void voice.speak(m.id, m.text)}
                         data-testid={`freetalk-replay-${i}`}
                         className="flex items-center gap-1 text-[11px] font-bold hover:underline"
                         style={{ color: character.theme.accentInk }}>
                         <Icon name="speaker" size={13} />重播
+                        <span className="ff-audio-bars" aria-hidden="true">
+                          <i /><i /><i /><i />
+                        </span>
                       </button>
                       {speaking && (
                         <button type="button" onClick={voice.stop} data-testid="freetalk-stop"
@@ -375,6 +504,16 @@ export function FreeTalk() {
                     </div>
                   )}
                 </div>
+                {/* [友好建议] 只挂在语音轮次：鼓励式小卡，不打分、不像考官 */}
+                {m.tip && (
+                  <div data-testid="freetalk-coach-tip" role="status"
+                    className="ff-coach-tip mt-2 rounded-2xl border border-white/80 bg-white/90 px-3 py-2 shadow-card">
+                    <p className="text-[10px] font-bold" style={{ color: character.theme.accentInk }}>
+                      {character.name}的小建议 · 练习目标：{goalId === 'custom' ? goalCustom : FREE_TALK_GOALS.find((g) => g.id === goalId)?.label}
+                    </p>
+                    <p className="mt-1 text-[12px] leading-relaxed text-ink">{m.tip}</p>
+                  </div>
+                )}
               </div>
             </div>
           )
@@ -496,6 +635,23 @@ export function FreeTalk() {
             )}
             style={dictation.listening || dictation.recording ? { background: character.theme.accent } : undefined}>
             <Icon name="mic" size={19} />
+          </button>
+          {/* [语音直发] 独立按钮：录音→转写→自动发一轮；原麦克风仍只转文字供核对 */}
+          <button type="button"
+            onClick={() => {
+              if (dictation.listening || dictation.recording) {
+                autoSendRef.current = true
+                dictation.toggle()
+                return
+              }
+              autoSendRef.current = true
+              dictation.cancel()
+              dictation.toggle()
+            }}
+            data-testid="freetalk-voice-send"
+            aria-label={dictation.listening || dictation.recording ? '录音中，点击停止并直接发送' : '点击录音，说完自动转成文字发送'}
+            className="flex h-[52px] shrink-0 items-center gap-1 rounded-2xl border-2 border-white/80 bg-white/85 px-2.5 text-[11px] font-bold text-muted transition hover:text-ink">
+            <Icon name="mic" size={16} />语音直发
           </button>
           <button type="button" onClick={() => void send()} disabled={sending || summarizing || dictation.listening || dictation.recording || !text.trim()}
             data-testid="freetalk-send"

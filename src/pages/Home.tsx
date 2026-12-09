@@ -42,6 +42,7 @@ const MODULE_TILES = [
   { id: 'culture', title: '文化视角视频', chip: '官方嵌入', icon: '🎬', tint: 'bg-coral-100', view: 'cultureHub' as const },
   { id: 'wordLab', title: '词场 · 主动词库学习', chip: '7 个词库', icon: '🃏', tint: 'bg-sun-100', view: 'wordLab' as const },
   { id: 'chinaTrack', title: '本土应试与真实能力桥接资源库', chip: '四个轨道', icon: '🧭', tint: 'bg-mint-100', view: 'chinaTrack' as const },
+  { id: 'cetExams', title: 'CET 历年真题演练', chip: '离线真题', icon: '📝', tint: 'bg-coral-100', view: 'cetExamLibrary' as const },
 ]
 
 export function Home() {
@@ -282,10 +283,11 @@ export function Home() {
 
       {/* 更多模块：四个学习模式的入口，收成 2×2 小网格沉到页面底部 */}
       <section>
-        <SectionTitle title="更多模块" subtitle="四个学习模式并列，不新增底部导航项；资源库只从这里进。" />
+        <SectionTitle title="更多模块" subtitle="五个学习模式并列，不新增底部导航项；资源库只从这里进。" />
         <div className="grid grid-cols-2 gap-2.5">
           {MODULE_TILES.map((m) => (
             <button key={m.id} type="button" onClick={() => navigate(m.view)}
+              data-testid={m.id === 'cetExams' ? 'home-cet-exam-entry' : undefined}
               className="card flex min-w-0 flex-col items-start gap-1.5 p-3 text-left transition hover:border-brand-300">
               <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${m.tint} text-base`}>{m.icon}</span>
               <span className="min-w-0">

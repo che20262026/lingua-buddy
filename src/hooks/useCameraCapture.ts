@@ -22,8 +22,14 @@ export function useCameraCapture() {
   const [error, setError] = useState('')
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  /** 绑定 srcObject 的 setTimeout 句柄：stop / 卸载时必须清，否则会把已停止的流绑回 video */
+  const bindTimerRef = useRef<number | null>(null)
 
   const stop = useCallback(() => {
+    if (bindTimerRef.current !== null) {
+      window.clearTimeout(bindTimerRef.current)
+      bindTimerRef.current = null
+    }
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
     if (videoRef.current) videoRef.current.srcObject = null
@@ -31,6 +37,10 @@ export function useCameraCapture() {
   }, [])
 
   useEffect(() => () => {
+    if (bindTimerRef.current !== null) {
+      window.clearTimeout(bindTimerRef.current)
+      bindTimerRef.current = null
+    }
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
   }, [])
@@ -70,7 +80,10 @@ export function useCameraCapture() {
     streamRef.current = stream
     setPhase('live')
     // 等 React 把 <video> 挂上后再绑定 srcObject
-    window.setTimeout(() => {
+    // 保存句柄：若这期间组件卸载 / 用户关掉取景器，stop() 会清掉它，绝不把已停止的流绑回去
+    bindTimerRef.current = window.setTimeout(() => {
+      bindTimerRef.current = null
+      if (streamRef.current !== stream) return // 已被 stop / 替换，丢弃这次迟到绑定
       if (videoRef.current) {
         videoRef.current.srcObject = stream
         void videoRef.current.play().catch(() => { /* 自动播放被拦时用户仍可点截图 */ })

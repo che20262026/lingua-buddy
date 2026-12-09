@@ -293,6 +293,53 @@ details > summary::-webkit-details-marker { display: none; }
   border-color: var(--ff-ring);
 }
 
+/* [二次元音声] 语音气泡：左侧一条柔和声纹条，和普通文字气泡一眼可分 */
+.ff-audio-bubble::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ff-accent);
+  opacity: 0.65;
+}
+.ff-audio-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.ff-audio-bars i {
+  width: 2px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+  transform-origin: 50% 100%;
+  animation: ff-audio-bar 0.9s ease-in-out infinite alternate;
+}
+.ff-audio-bars i:nth-child(2) { animation-delay: 120ms; }
+.ff-audio-bars i:nth-child(3) { animation-delay: 240ms; }
+.ff-audio-bars i:nth-child(4) { animation-delay: 360ms; }
+@keyframes ff-audio-bar {
+  from { transform: scaleY(0.5); }
+  to   { transform: scaleY(1.6); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-audio-bars i { animation: none; }
+}
+
+/* [友好建议] 小卡只做一次淡入，常驻静态可读 */
+.ff-coach-tip { animation: ff-tip-in 240ms ease-out both; }
+@keyframes ff-tip-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-coach-tip { animation: none; opacity: 1; transform: none; }
+}
+
 .ff-accent-text { color: var(--ff-accent-ink); }
 .ff-accent-bg { background: var(--ff-accent); }
 .ff-accent-border { border-color: var(--ff-ring); }
@@ -1212,6 +1259,31 @@ nav .glass {
   pointer-events: none;
   background: radial-gradient(150% 38% at 50% 112%, rgba(42, 81, 216, 0.18) 0%, rgba(42, 81, 216, 0) 62%);
 }
+/* [S2.5 单屏化] 跟读步骤把舞台限制在视口内：页面级不滚动，
+   极端小屏只在舞台内部滚动；底部操作条 sticky 固定，热区 ≥48px。
+   不给 html / body 加 overflow:hidden（会让页面跳回顶部），也不用 fixed
+   （.animate-in 祖先会让 fixed 掉回文档流）。 */
+.wl-stage-readaloud {
+  max-height: calc(100dvh - 132px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 0.75rem;
+}
+.wl-ra-actions {
+  position: sticky;
+  /* 底栏覆盖舞台底部约 30px，sticky 上移 44px 让「去拼写」完整露出 */
+  bottom: 2.75rem;
+  z-index: 2;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.wl-ra-actions button { min-height: 44px; }
+/* 听音设置默认折叠为 0 高度，DOM 保留供结果文案与冒烟契约读取 */
+.wl-ra-details { max-height: 0; overflow: hidden; transition: max-height 180ms ease-out; }
+.wl-ra-details.open { max-height: 340px; }
+
 /* 毛玻璃面板：半透明白 + backdrop-blur + 白色半透明边框 */
 .wl-glass {
   background: rgba(255, 255, 255, 0.66);
@@ -1237,6 +1309,8 @@ nav .glass {
 @media (prefers-reduced-motion: reduce) {
   .wl-stage,
   .wl-stage::before { background-attachment: scroll; }
+  .wl-ra-actions { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .wl-ra-details { transition: none; }
   .wl-choice { transition: none; }
   .wl-choice:active { transform: none; }
 }

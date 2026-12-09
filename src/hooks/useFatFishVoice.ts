@@ -21,6 +21,8 @@ import { useSpeech } from './useSpeech'
 import { speakWithVoice, stopSpeaking, type SpeakSession } from '../lib/speech'
 import { accentOf } from '../voiceTypes'
 import type { FatFishAccent } from '../freetalkTypes'
+import { playTts, stopTtsAudio } from '../services/ttsAudio'
+import { DEFAULT_TTS_VOICE } from '../lib/ttsCatalog'
 
 export interface FatFishVoiceOptions {
   /** 口音（同时作为朗读 lang 标签） */
@@ -29,7 +31,13 @@ export interface FatFishVoiceOptions {
   rate: number
   /** 音高 */
   pitch: number
+  /** 服务端 Edge TTS 音色；缺省为二次元少女 */
+  ttsVoiceId?: string
+  /** 总静音开关：服务端与浏览器原生朗读都不出声 */
+  ttsMuted?: boolean
 }
+
+export type FatFishTtsMode = 'server' | 'native' | 'muted'
 
 export interface FatFishVoiceResolution {
   /** 实际使用的 voiceURI（可能为空 = 交给浏览器挑默认） */
@@ -45,9 +53,12 @@ export interface FatFishVoiceResolution {
 export function useFatFishVoice(options: FatFishVoiceOptions) {
   const speech = useSpeech()
   const [speakingKey, setSpeakingKey] = useState<string | null>(null)
+  const [mode, setMode] = useState<FatFishTtsMode>('server')
   const sessionRef = useRef<SpeakSession | null>(null)
   const optionsRef = useRef(options)
   optionsRef.current = options
+  /** 每次 speak / stop / 卸载都领一个 epoch，迟到的音频回调一律作废 */
+  const epochRef = useRef(0)
 
   /**
    * 口音 → 音色的严格映射。
@@ -69,49 +80,99 @@ export function useFatFishVoice(options: FatFishVoiceOptions) {
   const resolvedRef = useRef(resolved)
   resolvedRef.current = resolved
 
-  /** 朗读一条内容；key 用于标记「哪一条正在读」 */
-  const speak = useCallback((key: string, text: string) => {
-    const clean = (text || '').trim()
-    if (!clean) return
+  /** 浏览器原生兜底：服务端失败 / 不支持 fetch 时才走这里 */
+  const speakNative = useCallback((key: string, clean: string, epoch: number) => {
     sessionRef.current?.cancel()
     const o = optionsRef.current
+    setMode('native')
     setSpeakingKey(key)
+    const finish = () => {
+      if (epoch !== epochRef.current) return
+      sessionRef.current = null
+      setSpeakingKey(null)
+    }
     const session = speakWithVoice(clean, {
       voiceURI: resolvedRef.current.voiceURI || undefined,
       /* 显式 lang：即使回落到别的音色，浏览器也会按该口音发音 */
       lang: o.accent,
       rate: o.rate,
       pitch: o.pitch,
-      onEnd: () => {
-        sessionRef.current = null
-        setSpeakingKey(null)
-      },
-      onBlocked: () => {
-        /* 被浏览器拦截 / 设备无音色：不弹窗，UI 另有轻提示 */
-        setSpeakingKey(null)
-      },
+      onEnd: finish,
+      onBlocked: finish,
       onError: () => { /* 静默失败：重播按钮仍然可用 */ },
       onDemo: () => { /* 演示模式：无音色设备上的模拟朗读 */ },
     })
     sessionRef.current = session
   }, [])
 
+  /**
+   * 朗读一条内容；key 用于标记「哪一条正在读」。
+   * 默认请求服务端 Edge TTS；失败 / 限流 / 自动播放被拦截 → 原生朗读兜底。
+   * 静音时两条路都不出声（真静音，不是把音量调小）。
+   */
+  const speak = useCallback(async (key: string, text: string) => {
+    const clean = (text || '').trim()
+    if (!clean) return
+    const epoch = ++epochRef.current
+    sessionRef.current?.cancel()
+    sessionRef.current = null
+    stopTtsAudio()
+    const o = optionsRef.current
+    if (o.ttsMuted) {
+      setMode('muted')
+      setSpeakingKey(null)
+      return
+    }
+    if (typeof fetch !== 'function') {
+      speakNative(key, clean, epoch)
+      return
+    }
+    setMode('server')
+    setSpeakingKey(key)
+    const rate = Math.round((o.rate - 1) * 100)
+    const pitch = Math.round((o.pitch - 1) * 100)
+    const handle = await playTts({
+      text: clean,
+      voice: o.ttsVoiceId || DEFAULT_TTS_VOICE,
+      rate,
+      pitch,
+      onEnd: () => {
+        if (epoch !== epochRef.current) return
+        setSpeakingKey(null)
+      },
+      onError: () => {
+        if (epoch !== epochRef.current) return
+        /* 不打断对话：服务端失败就换原生音色再读一次 */
+        speakNative(key, clean, epoch)
+      },
+    })
+    if (epoch !== epochRef.current) {
+      handle?.stop()
+      return
+    }
+    void handle
+  }, [speakNative])
+
   const stop = useCallback(() => {
+    epochRef.current += 1
     sessionRef.current?.cancel()
     sessionRef.current = null
     stopSpeaking()
+    stopTtsAudio()
     setSpeakingKey(null)
   }, [])
 
   /** 离开页面：立刻掐断朗读，绝不留下「幽灵声音」 */
   useEffect(() => () => {
+    epochRef.current += 1
     sessionRef.current?.cancel()
     sessionRef.current = null
     stopSpeaking()
+    stopTtsAudio()
   }, [])
 
   return {
-    /** 浏览器是否支持语音合成 */
+    /** 浏览器是否支持语音合成（原生兜底能力） */
     supported: speech.supported,
     speak,
     stop,
@@ -119,5 +180,7 @@ export function useFatFishVoice(options: FatFishVoiceOptions) {
     speakingKey,
     /** 音色解析结果：UI 用它提示「当前设备没有该口音」 */
     resolved,
+    /** 本次实际使用的朗读通道，供 UI 标注 */
+    mode,
   }
 }

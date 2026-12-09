@@ -32,6 +32,16 @@
       "license": "self-authored",
       "licenseUrl": "",
       "modifications": "俄语词条来自项目自写 RU_A1_SEED / RU_A2_SEED（含 EXTRA）；lemmaNormalized 去重音，ipaOrStress 保留重音写法。"
+    },
+    {
+      "id": "Badestrand/russian-dictionary",
+      "name": "OpenRussian.org dictionary contributors",
+      "url": "https://github.com/Badestrand/russian-dictionary",
+      "license": "CC BY-SA 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "contentLicenseUrl": "https://github.com/akinakkusru-max/russian-word-mcp/blob/main/DATA_LICENSE.md",
+      "modifications": "从 data/dictionary.json.gz 的 lemmas 提取 w/pos/en/f/i；w 带重音写入 ipaOrStress 与 lemmaNormalized 去重复写入 lemmaNormalized；pos 映射中文；en 兜底 def；按上游顺序近似分 A1–C2 六档并切片，每包 ≤2MB；变位形式 f 原样写入 forms 字段供拼写与查词。未修改原释义文本。",
+      "attribution": "OpenRussian.org dictionary via Badestrand/russian-dictionary — CC BY-SA 4.0"
     }
   ],
   "excluded": [

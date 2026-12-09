@@ -3,38 +3,44 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { Layout } from './components/Layout'
 import { useApp } from './store/useAppStore'
 import type { View } from './types'
+import { createLazyPage } from './lib/lazyPage'
+
+/* ------------------------------------------------------------------
+ * [性能改造] 首屏核心三块静态 import，其余页面全部代码分割：
+ *   静态 = 首页(Home) / 学习对话(Dialogue) / 词场首页(WordLabHome)
+ *   其余 = React.lazy + Suspense（createLazyPage 带预取缓存，见 lazyPage.tsx）
+ * 底栏 7 项、View state 机、PAGES 结构与 {PAGES[view]} 一字未动。
+ * 冒烟多次「刷新」走 main.tsx 的 __LINGUA_REMOUNT__ 复用同一 React 实例，
+ * 因此懒加载页面不会因重新 import bundle 产生双实例（React #321）。
+ * ------------------------------------------------------------------ */
 import { Home } from './pages/Home'
-import { Analysis } from './pages/Analysis'
-import { ScenarioDetail } from './pages/ScenarioDetail'
 import { Dialogue } from './pages/Dialogue'
-import { Report } from './pages/Report'
-import { Review } from './pages/Review'
-/** [任务B] 成长 + 进度合并页（progress / growth / achievements 三路径共用） */
-import { GrowthHub } from './pages/GrowthHub'
-import { Settings } from './pages/Settings'
-/** [新增] 文学长廊五个页面，原有 8 个页面一个不动 */
-import { Library } from './pages/Library'
-import { BookDetail } from './pages/BookDetail'
-import { Reader } from './pages/Reader'
-import { Seminar } from './pages/Seminar'
-import { ReadingProgress } from './pages/ReadingProgress'
-/** [修改点] 文化长街四个页面，原有 13 个页面一个不动 */
-import { CultureHub } from './pages/CultureHub'
-import { WatchPage } from './pages/WatchPage'
-import { PostWatch } from './pages/PostWatch'
-import { CultureReview } from './pages/CultureReview'
-/** [新增] 词场（Word Lab）四个页面 */
 import { WordLabHome } from './pages/WordLabHome'
-import { DeckPicker } from './pages/DeckPicker'
-import { WordSession } from './pages/WordSession'
-import { ErrorBook } from './pages/ErrorBook'
-/** [China Learner Track] 资源库首页与单元练习页：不新增底部导航项 */
-import { ChinaTrackHome } from './pages/ChinaTrackHome'
-import { ChinaUnitPage } from './pages/ChinaUnitPage'
-/** [新增] 大肥鱼自由对话：独立闲聊沙盒视图 */
-import { FreeTalk } from './pages/FreeTalk'
-/** [新增] 查询 Query：音视频翻译 / OCR 解析 / 离线词典，从首页入口进入 */
-import { Query } from './pages/Query'
+
+const Analysis = createLazyPage(() => import('./pages/Analysis').then((m) => ({ default: m.Analysis })))
+const ScenarioDetail = createLazyPage(() => import('./pages/ScenarioDetail').then((m) => ({ default: m.ScenarioDetail })))
+const Review = createLazyPage(() => import('./pages/Review').then((m) => ({ default: m.Review })))
+const GrowthHub = createLazyPage(() => import('./pages/GrowthHub').then((m) => ({ default: m.GrowthHub })))
+const Settings = createLazyPage(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
+const Library = createLazyPage(() => import('./pages/Library').then((m) => ({ default: m.Library })))
+const CultureHub = createLazyPage(() => import('./pages/CultureHub').then((m) => ({ default: m.CultureHub })))
+const WordSession = createLazyPage(() => import('./pages/WordSession').then((m) => ({ default: m.WordSession })))
+const Report = createLazyPage(() => import('./pages/Report').then((m) => ({ default: m.Report })))
+const BookDetail = createLazyPage(() => import('./pages/BookDetail').then((m) => ({ default: m.BookDetail })))
+const Reader = createLazyPage(() => import('./pages/Reader').then((m) => ({ default: m.Reader })))
+const Seminar = createLazyPage(() => import('./pages/Seminar').then((m) => ({ default: m.Seminar })))
+const ReadingProgress = createLazyPage(() => import('./pages/ReadingProgress').then((m) => ({ default: m.ReadingProgress })))
+const WatchPage = createLazyPage(() => import('./pages/WatchPage').then((m) => ({ default: m.WatchPage })))
+const PostWatch = createLazyPage(() => import('./pages/PostWatch').then((m) => ({ default: m.PostWatch })))
+const CultureReview = createLazyPage(() => import('./pages/CultureReview').then((m) => ({ default: m.CultureReview })))
+const DeckPicker = createLazyPage(() => import('./pages/DeckPicker').then((m) => ({ default: m.DeckPicker })))
+const ErrorBook = createLazyPage(() => import('./pages/ErrorBook').then((m) => ({ default: m.ErrorBook })))
+const ChinaTrackHome = createLazyPage(() => import('./pages/ChinaTrackHome').then((m) => ({ default: m.ChinaTrackHome })))
+const ChinaUnitPage = createLazyPage(() => import('./pages/ChinaUnitPage').then((m) => ({ default: m.ChinaUnitPage })))
+const FreeTalk = createLazyPage(() => import('./pages/FreeTalk').then((m) => ({ default: m.FreeTalk })))
+const Query = createLazyPage(() => import('./pages/Query').then((m) => ({ default: m.Query })))
+const CetExamLibrary = createLazyPage(() => import('./pages/CetExamLibrary').then((m) => ({ default: m.CetExamLibrary })))
+const CetExamSession = createLazyPage(() => import('./pages/CetExamSession').then((m) => ({ default: m.CetExamSession })))
 
 const PAGES: Record<View, ReactNode> = {
   home: <Home />,
@@ -46,7 +52,6 @@ const PAGES: Record<View, ReactNode> = {
   /** [任务B] 成长 + 进度合并页：progress / growth / achievements 三个旧路径都渲染同一合并页 */
   progress: <GrowthHub />,
   settings: <Settings />,
-  /** [修改点] 追加 5 条文学映射 + 4 条文化映射 + 4 条词场映射 */
   library: <Library />,
   bookDetail: <BookDetail />,
   reader: <Reader />,
@@ -61,7 +66,7 @@ const PAGES: Record<View, ReactNode> = {
   deckPicker: <DeckPicker />,
   wordSession: <WordSession />,
   errorBook: <ErrorBook />,
-  /** [任务B] 成长/进度/成就 三个旧视图全部指向合并页，默认 Tab 由 GrowthHub 内 view 判定 */
+  /** [任务B] 成长/进度/成就 三个旧视图全部指向合并页 */
   growth: <GrowthHub />,
   achievements: <GrowthHub />,
   /** [China Learner Track] 两个新视图 */
@@ -71,19 +76,16 @@ const PAGES: Record<View, ReactNode> = {
   freeTalk: <FreeTalk />,
   /** [新增] 查询 Query：三 Tab 工具页，不占底部导航 */
   query: <Query />,
+  /** [新增] CET 历年真题：两个视图，不占底部导航 */
+  cetExamLibrary: <CetExamLibrary />,
+  cetExamSession: <CetExamSession />,
 }
 
 /**
  * [全局错误边界 · 双层] 最外层终结白屏，内层保住离线功能。
- *
- * 外层（screen）：任何未捕获异常都不会让应用变成一片空白，
- *   而是落下那张气鼓鼓的小脸 + 「重新加载」。
+ * 外层（screen）：任何未捕获异常都不会让应用变成一片空白；
  * 内层（inline）：罩在「当前页面内容」外面，只兜当前模块。
- *   某个模块崩了，其它模块照常可用——词场 / 复习 / 阅读这些离线功能
- *   不会被一次崩溃拖下水。配合 resetKey={view}：切换视图时自动清空
- *   错误状态，于是「对话崩了 → 点词场」能立刻回到正常。
- *
- * 原有 25 条视图映射、useApp() 与 Layout 结构一字未动。
+ * 配合 resetKey={view}：切换视图时自动清空错误状态。
  */
 export default function App() {
   return (

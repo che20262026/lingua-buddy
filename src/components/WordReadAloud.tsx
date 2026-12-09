@@ -3,8 +3,8 @@ import type { Settings } from '../types'
 import type { PronunciationCompletion, PronunciationResult, WordEntry } from '../wordLabTypes'
 import {
   READ_ALOUD_POLICY, feedbackText, pronunciationSupport,
-  startReadAloudAttempt, toPronunciationResult, sentenceTokens,
-  type PronunciationCoverage, type ReadAloudAttemptHandle,
+  startReadAloudAttempt, startMediaReadAloudAttempt, toPronunciationResult, sentenceTokens,
+  type PronunciationCoverage, type ReadAloudAttemptHandle, type MediaReadAloudAttemptHandle,
 } from '../services/pronunciation'
 import { speak, hasVoiceForLang } from '../lib/speech'
 import { Card, Chip, Icon, SectionTitle } from './ui'
@@ -99,6 +99,8 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
   /** 默认走演示模式（应用默认 apiMode='mock'），零麦克风也能完整体验；用户可切真实识别 */
   const [mockMode, setMockMode] = useState(settings.apiMode === 'mock')
   const [expanded, setExpanded] = useState(settings.wordReadAloudExpanded)
+  /** [单屏化] 听音设置默认折叠为 0 高度但 DOM 保留：录音麦克风才是本页主体 */
+  const [showDetails, setShowDetails] = useState(false)
   const [phase, setPhase] = useState<'idle' | 'listening' | 'recognizing' | 'result'>('idle')
   const [attempts, setAttempts] = useState(0)
   const attemptsRef = useRef(0)
@@ -110,7 +112,7 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
   const [degraded, setDegraded] = useState(false)
   const [level, setLevel] = useState(0)
   const [secondsLeft, setSecondsLeft] = useState(0)
-  const handleRef = useRef<ReadAloudAttemptHandle | null>(null)
+  const handleRef = useRef<ReadAloudAttemptHandle | MediaReadAloudAttemptHandle | null>(null)
   const aliveRef = useRef(true)
   const targetWord = entry.word.toLowerCase()
   /** [多语言] 俄语词条用 ru-RU 发音；设备没有俄语语音包时给 UI 提示，绝不静默用英语音色念俄语 */
@@ -181,13 +183,13 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
     setLastResult(null)
     setLevel(0)
     setPhase('recognizing')
-    const handle = startReadAloudAttempt({
-      mode: mockMode ? 'mock' : 'live',
-      sentence,
-      accent: settings.accent,
-      onLevel: (v) => { if (aliveRef.current) setLevel(v) },
-      onStatus: (s) => { if (aliveRef.current) setPhase(s) },
-    })
+    /* 真实模式走 MediaRecorder（与俄语同一底层），10 秒上限由服务层控制；
+       Mock 仍走原演示路径，零麦克风零网络。 */
+    const onLevel = (v: number) => { if (aliveRef.current) setLevel(v) }
+    const onStatus = (s: 'listening' | 'recognizing') => { if (aliveRef.current) setPhase(s) }
+    const handle: ReadAloudAttemptHandle | MediaReadAloudAttemptHandle = mockMode
+      ? startReadAloudAttempt({ mode: 'mock', sentence, accent: settings.accent, onLevel, onStatus })
+      : startMediaReadAloudAttempt({ sentence, onLevel, onStatus })
     handleRef.current = handle
     void handle.result.then((outcome) => {
       if (!aliveRef.current) return
@@ -261,7 +263,7 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
   }
 
   return (
-    <Card testId="read-aloud">
+    <Card testId="read-aloud" className="wl-ra-card !p-4">
       <SectionTitle
         title="跟读这句 · S2.5"
         subtitle="先听标准音，再把整句读出来。这里只看「读完整了吗」，不评判发音好坏。"
@@ -288,46 +290,55 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
         </div>
       ) : (
         /* 目标例句：目标词始终高亮；有结果后命中词绿、漏词灰 */
-        <div className="rounded-2xl border border-brand-50 bg-white/70 p-3 text-sm italic leading-relaxed">
+        <div className="wl-ra-source rounded-xl border border-brand-50 bg-white/70 px-3 py-2 text-[13px] italic leading-snug">
           <HighlightSentence sentence={sentence} target={entry.word} coverage={coverage} />
         </div>
       )}
 
-      {/* Step 1：听标准音 */}
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        <button type="button" onClick={() => playSentence()} className="btn-ghost !px-3 !py-2 !text-[11px]">
-          <Icon name="speaker" size={13} />再听一遍
-        </button>
-        <button type="button" onClick={() => playSentence(0.65)} className="btn-ghost !px-3 !py-2 !text-[11px]">
-          <Icon name="play" size={13} />慢速播放
-        </button>
-        <button type="button" onClick={playWord} className="btn-ghost !px-3 !py-2 !text-[11px]">
-          <Icon name="headphones" size={13} />只听目标词
-        </button>
-      </div>
-      <p className="mt-2 text-[10px] leading-relaxed text-muted">
-        口音跟随设置里的「{settings.accent === 'en-GB' ? '英音' : settings.accent === 'en-AU' ? '澳音' : '美音'}」；
-        读的是整句，孤立单词只作为辅助听力，不作为识别目标。
-      </p>
-
-      {/* 模式切换：演示模式角标始终明确，不与真实结果混淆 */}
-      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2">
-        <p className="text-[10px] leading-relaxed text-muted">
-          {mockMode
-            ? '当前为演示模式：结果是模拟的，不代表真实识别，仅用于体验流程。'
-            : '当前为真实识别：浏览器会请求麦克风权限，识别结果只用于词级完整性比对。'}
+      {/* [单屏化] 听音设置默认折叠：DOM 保留（结果文案与按钮不丢），
+          视觉上让出空间给麦克风主体，用户需要时再展开。 */}
+      <button type="button" onClick={() => setShowDetails((v) => !v)}
+        aria-expanded={showDetails}
+        className="mt-2 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl bg-brand-50/60 text-[11px] font-bold text-brand-600">
+        <Icon name="speaker" size={13} />{showDetails ? '收起听音设置' : '听音设置 · 再听 / 慢速 / 切换识别'}
+      </button>
+      <div className={`wl-ra-details ${showDetails ? 'open' : ''}`}>
+        {/* Step 1：听标准音 */}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => playSentence()} className="btn-ghost !px-3 !py-2 !text-[11px]">
+            <Icon name="speaker" size={13} />再听一遍
+          </button>
+          <button type="button" onClick={() => playSentence(0.65)} className="btn-ghost !px-3 !py-2 !text-[11px]">
+            <Icon name="play" size={13} />慢速播放
+          </button>
+          <button type="button" onClick={playWord} className="btn-ghost !px-3 !py-2 !text-[11px]">
+            <Icon name="headphones" size={13} />只听目标词
+          </button>
+        </div>
+        <p className="mt-2 text-[10px] leading-relaxed text-muted">
+          口音跟随设置里的「{settings.accent === 'en-GB' ? '英音' : settings.accent === 'en-AU' ? '澳音' : '美音'}」；
+          读的是整句，孤立单词只作为辅助听力，不作为识别目标。
         </p>
-        <button type="button" onClick={() => setMockMode((v) => !v)}
-          className="shrink-0 rounded-lg bg-white px-2 py-1.5 text-[10px] font-bold text-brand-600 shadow-soft">
-          {mockMode ? '切真实识别' : '切演示模式'}
-        </button>
-      </div>
 
-      {/* 麦克风权限前置说明（移动端与桌面端同一段） */}
-      <p className="mt-3 rounded-xl bg-brand-50/70 px-3 py-2 text-[10px] leading-relaxed text-brand-700">
-        点击麦克风后浏览器会请求麦克风权限；读完由你点「停止」提交，中途停顿不会自动结束，
-        音频只在本地用于「这句话读完整了吗」的词级比对，不会上传、不会保存。
-      </p>
+        {/* 模式切换：演示模式角标始终明确，不与真实结果混淆 */}
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2">
+          <p className="text-[10px] leading-relaxed text-muted">
+            {mockMode
+              ? '当前为演示模式：结果是模拟的，不代表真实识别，仅用于体验流程。'
+              : '当前为真实识别：浏览器会请求麦克风权限，识别结果只用于词级完整性比对。'}
+          </p>
+          <button type="button" onClick={() => setMockMode((v) => !v)}
+            className="shrink-0 rounded-lg bg-white px-2 py-1.5 text-[10px] font-bold text-brand-600 shadow-soft">
+            {mockMode ? '切真实识别' : '切演示模式'}
+          </button>
+        </div>
+
+        {/* 麦克风权限前置说明（移动端与桌面端同一段） */}
+        <p className="mt-2 rounded-xl bg-brand-50/70 px-3 py-2 text-[10px] leading-relaxed text-brand-700">
+          点击麦克风后浏览器会请求麦克风权限；读完由你点「停止」提交，中途停顿不会自动结束，
+          音频只在本地用于「这句话读完整了吗」的词级比对，不会上传、不会保存。
+        </p>
+      </div>
 
       {/* Step 2：录音 / 降级自评 */}
       {!degraded ? (
@@ -337,7 +348,7 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
               : phase === 'result' ? 'border-mint-200 bg-mint-100/30' : 'border-white/80 bg-white/60'}`}>
           <WaveformBars level={level} mock={mockMode} active={phase === 'listening' || phase === 'recognizing'} />
           <p className="mt-1 text-center text-[11px] font-bold text-ink">
-            {phase === 'listening' ? `录音中 · 已录 ${secondsLeft} 秒，读完点停止`
+            {phase === 'listening' ? `录音中 · 已录 ${secondsLeft} 秒 / 上限 ${Math.round(READ_ALOUD_POLICY.maxRecordingMs / 1000)} 秒，读完点停止`
               : phase === 'recognizing' ? (mockMode ? '演示模式 · 模拟识别中…' : '正在整理听到的文字…')
                 : phase === 'result' ? '这一遍读完啦'
                   : (mockMode ? '静态波形占位（演示模式不调用麦克风）' : '准备好了就点麦克风')}
@@ -409,8 +420,9 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
         <p className="mt-2 text-[10px] text-muted">已记为自评跟读，未做语音识别。</p>
       )}
 
-      {/* Step 4：继续 / 跳过。完成后才出现「去拼写」 */}
-      <div className="mt-3 flex flex-wrap gap-2 border-t border-brand-50 pt-3">
+      {/* Step 4：继续 / 跳过。完成后才出现「去拼写」。
+          底部 sticky 固定，热区 48px，移动端不用滑到底才能点。 */}
+      <div className="wl-ra-actions mt-3 flex flex-wrap gap-2 border-t border-brand-50 pt-3">
         {readyToSpell && (
           <button type="button" onClick={() => proceed(buildCompletion(false, lastResult, lastMissed))}
             className="btn-primary flex-1 !py-2 !text-xs">

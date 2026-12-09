@@ -39,6 +39,8 @@ const GROWTH_VIEWS: View[] = ['growth', 'achievements', 'progress']
 const CHINA_TRACK_VIEWS: View[] = ['chinaTrack', 'chinaUnit']
 /** [查询 Query] 查询工具页归入「学习」，不新增底部导航项 */
 const QUERY_VIEWS: View[] = ['query']
+/** [CET 历年真题] 包管理与演练页归入「学习」，不新增底部导航项 */
+const CET_EXAM_VIEWS: View[] = ['cetExamLibrary', 'cetExamSession']
 
 function Brand() {
   return (
@@ -56,6 +58,9 @@ function Brand() {
 
 export function Layout({ children }: { children: ReactNode }) {
   const { data, view, navigate, toast } = useApp()
+  /* [S2.5 单屏化] 跟读步骤的全部交互都在首屏，不再需要给底栏预留 pb-28 的滚动空白；
+     其余页面与所有弹层布局逐字不变。 */
+  const compactForReadAloud = view === 'wordSession' && data.wordSessionDraft?.step === 'readaloud'
   const { dueReviews } = useDerived()
   const { profile } = data
   const dailyPct = Math.min(1, profile.todayXp / Math.max(profile.dailyGoal, 1))
@@ -69,7 +74,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <XpToast enabled={data.settings.showXpAnimation} />
       <LevelUpBanner enabled={data.settings.showXpAnimation} />
       <UpdatePrompt />
-      <div className="mx-auto grid max-w-[1200px] grid-cols-1 gap-6 px-3 pb-28 pt-3 sm:px-5 xl:grid-cols-[216px_minmax(0,680px)_216px] xl:pt-6">
+      <div className={`mx-auto grid max-w-[1200px] grid-cols-1 gap-6 px-3 pt-3 sm:px-5 xl:grid-cols-[216px_minmax(0,680px)_216px] xl:pt-6 ${compactForReadAloud ? 'pb-14' : 'pb-28'}`}>
         {/* 桌面左侧：今日目标 */}
         <aside className="hidden xl:block">
           <div className="sticky top-6 space-y-4">
@@ -152,7 +157,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <div className="glass flex items-center justify-around overflow-x-auto rounded-3xl border border-white/80 px-2 py-1.5 shadow-float">
           {NAV.map((item) => {
             const active = view === item.view ||
-              (item.view === 'home' && ['analysis', 'scenario', 'dialogue', 'report', ...CHINA_TRACK_VIEWS, ...QUERY_VIEWS].includes(view)) ||
+              (item.view === 'home' && ['analysis', 'scenario', 'dialogue', 'report', ...CHINA_TRACK_VIEWS, ...QUERY_VIEWS, ...CET_EXAM_VIEWS].includes(view)) ||
               (item.view === 'library' && LITERARY_VIEWS.includes(view)) ||
               (item.view === 'cultureHub' && CULTURE_VIEWS.includes(view)) ||
               (item.view === 'wordLab' && WORD_LAB_VIEWS.includes(view)) ||

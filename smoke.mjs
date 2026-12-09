@@ -23,10 +23,12 @@ const loadModule = async (rel, name) => {
   return import(pathToFileURL(outfile).href + `?t=${Date.now()}`)
 }
 const assetDir = path.join(root, 'dist', 'assets')
-/** [PWA] assets/ 多了一个 workbox-window 分片，固定挑主入口，避免目录顺序漂移 */
-const jsFile = fs.readdirSync(assetDir).find((f) => /^index-.*\.js$/.test(f))
-  || fs.readdirSync(assetDir).find((f) => f.endsWith('.js'))
 const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
+/** [代码分割后] index.html 精确指向主入口；assets 下可能出现多个 index-*.js，
+ *  其中一个是被懒加载的数据分片（如 chinaTrack），绝不能靠正则猜——必须以 HTML 引用为准。 */
+const htmlJsMatch = html.match(/(?:src|href)="\.\/assets\/([^"]+\.js)"/)
+const jsFile = (htmlJsMatch && htmlJsMatch[1]) || fs.readdirSync(assetDir).find((f) => /^index-.*\.js$/.test(f))
+  || fs.readdirSync(assetDir).find((f) => f.endsWith('.js'))
 
 const vc = new VirtualConsole()
 vc.on('jsdomError', (e) => console.log('[jsdom]', e.message))
@@ -36,6 +38,17 @@ const dom = new JSDOM(html.replace(/<script[^>]*><\/script>/g, ''), {
 const w = dom.window
 w.scrollTo = () => {}
 w.Element.prototype.scrollIntoView = () => {}
+/** [代码分割] Vite 的 modulepreload polyfill 在 jsdom 下 relList.supports 返回 false，
+ *  于是走 fetch(link.href) —— jsdom 无 fetch 会抛「not implemented」。
+ *  patch 原型让每次 createElement('link') 的 relList 都跳过 polyfill；
+ *  动态 chunk 仍由 ESM import() 走 Node 文件协议加载，功能完整。 */
+try {
+  const proto = w.DOMTokenList && w.DOMTokenList.prototype
+  if (proto && typeof proto.supports === 'function') {
+    const nativeSupports = proto.supports
+    proto.supports = function (name) { return name === 'modulepreload' ? true : nativeSupports.call(this, name) }
+  }
+} catch { /* 老 jsdom 无 DOMTokenList，忽略 */ }
 for (const key of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'Node', 'MouseEvent',
   'Event', 'CustomEvent', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   'MutationObserver', 'DOMParser', 'FileReader', 'Blob', 'File', 'HTMLInputElement', 'HTMLTextAreaElement']) {
@@ -43,6 +56,47 @@ for (const key of ['window', 'document', 'navigator', 'localStorage', 'HTMLEleme
     Object.defineProperty(globalThis, key, { value: w[key], writable: true, configurable: true })
   } catch { /* Node 22 部分全局为只读，跳过即可 */ }
 }
+
+/**
+ * [代码分割] Vite 的 modulepreload polyfill 在 jsdom 下 fetch('/assets/*.js') 会抛
+ * 「not implemented」。预热是 fire-and-forget，chunk 本身由 ESM import() 真实加载。
+ * 这里只在「加载 bundle 的瞬间」临时替换 fetch，加载完立即恢复，绝不干扰业务测试的 fetch 替身。
+ */
+const remountInJsdom = () => {
+  /* [代码分割] 重新 import bundle 会产生第二份 React，而懒加载 chunk 仍引用旧的，
+     导致 React #321。改为用同一个 React 重新挂载 root：AppProvider 会重读 localStorage，
+     与「刷新」语义完全等价，且不产生重复模块实例。 */
+  const host = document.getElementById('root')
+  if (typeof globalThis.__LINGUA_REMOUNT__ === 'function' && host) {
+    /* 真实刷新会换新 JSDOM → sessionStorage 全新；remount 复用旧文档，需手动清空，
+       否则开场动画 / 今日目标弹窗的「本次会话已播」标记会残留，与刷新语义不符。 */
+    try { window.sessionStorage.clear() } catch { /* 忽略 */ }
+    globalThis.__LINGUA_REMOUNT__(host)
+    return true
+  }
+  return false
+}
+
+const importBundle = async (href) => {
+  const reload = /\?(?:reload|ct|lv|vc)=/.test(href)
+  if (reload && remountInJsdom()) return
+  const saved = globalThis.fetch
+  safeFetch = async (url) => {
+    const u = String(typeof url === 'string' ? url : (url && url.url) || '')
+    if (/\/assets\/[^?#]+\.(js|css)(\?|$)/.test(u)) {
+      return new Response('', { status: 200, headers: { 'Content-Type': 'text/javascript' } })
+    }
+    return saved ? saved(url) : undefined
+  }
+  globalThis.fetch = safeFetch
+  try { return await import(href) }
+  finally {
+    /* modulepreload 的 MutationObserver 回调是微任务，可能在 import() 返回后才触发；
+       延迟恢复覆盖紧随其后的 tick 窗口，期间安全 fetch 只拦 /assets/，不影响业务替身。 */
+    setTimeout(() => { if (globalThis.fetch === safeFetch) globalThis.fetch = saved }, 600)
+  }
+}
+let safeFetch = null
 
 const errors = []
 const origError = console.error
@@ -72,7 +126,7 @@ const clickExact = (text, label) => {
 }
 const assert = (cond, msg) => { if (!cond) throw new Error(`✗ ${msg} | 页面: ${bodyText().slice(0, 260)}`); console.log('✓', msg) }
 
-await import(pathToFileURL(path.join(assetDir, jsFile)).href)
+await importBundle(pathToFileURL(path.join(assetDir, jsFile)).href)
 await tick(200)
 
 try {
@@ -1546,14 +1600,19 @@ window.__mountRu = (el, entry, sentence) => {
   /* ---- [俄语 S2/S2.5 拆分 + 前端录音评分] 静态契约 ---- */
   const wlTypesSrc = fs.readFileSync(path.join(root, 'src/wordLabTypes.ts'), 'utf8')
   assert(/'guess' \| 'verify' \| 'readaloud' \| 'spell' \| 'summary'/.test(wlTypesSrc),
-    'SessionStep 含独立 readaloud 步骤（俄语 S2.5），英语仍走 verify 同屏旧链路')
+    'SessionStep 含独立 readaloud 步骤：英语与俄语共用，不再有 verify 同屏跟读')
   assert(wsCompiledSrc.includes("commit({ ...record }, 'readaloud')")
     && wsCompiledSrc.includes("draft.step === 'readaloud'")
     && wsCompiledSrc.includes('<PronunciationStep') && wsCompiledSrc.includes('data-testid="ru-go-readaloud"'),
-  'WordSession：S2 底部「下一步：跟读练习」推进到 readaloud，独立渲染评分组件')
-  assert(wsCompiledSrc.includes("draft.step === 'verify' && !isRuStep")
-    && wsCompiledSrc.includes('const isRuStep = entry?.language ==='),
-  '英语 verify 同屏 WordReadAloud 保留（!isRuStep），俄语不显示，双链路隔离')
+  'WordSession：S2 自评/跟读入口推进到 readaloud，独立渲染当前语言的评分组件')
+  assert(wsCompiledSrc.includes("draft.step === 'readaloud' && entry && (isRuStep ?")
+    && wsCompiledSrc.includes('const isRuStep = entry?.language ===')
+    && !wsCompiledSrc.includes("draft.step === 'verify' && !isRuStep && ("),
+  '步骤隔离：英俄共用独立 readaloud 按语言分流，英语 verify 不再同屏挂 WordReadAloud')
+  assert(wsCompiledSrc.includes("onClick={() => goToReadAloud(false)}")
+    && wsCompiledSrc.includes("onClick={() => goToReadAloud(true)}")
+    && wsCompiledSrc.includes('wl-stage-readaloud'),
+  '英语 S2 保留「还不熟/我认识」文案并推进步骤；跟读舞台挂单屏化 class')
   // 英语五步三条提交路径冻结断言（与本轮无关，确保仍逐字在）
   assert(wsCompiledSrc.includes('const commit = (next: StepRecord')
     && wsCompiledSrc.includes("commit(next, 'verify')")
@@ -2069,6 +2128,41 @@ window.__mountStep = (el, entry) => {
     && liveOutcome.message.includes('跟读'),
   '无识别能力的环境立即返回降级结果，不伪造识别、不阻塞')
 
+  /* ---- S2.5 MediaRecorder 路径：10 秒到点自动停 / 用户手动停都能出词级结果 ---- */
+  const fakeRecord = (onDoneRef) => async ({ onDone }) => {
+    onDoneRef.current = () => onDone({ blob: new Blob(['fake']), durationMs: 1800, url: '' })
+    return { stop: () => onDoneRef.current?.(), cancel: () => {} }
+  }
+  const doneA = { current: null }
+  const autoStop = wlPro.startMediaReadAloudAttempt({
+    sentence: readSentence, maxMs: 12, supported: () => true, skipMeter: true,
+    record: fakeRecord(doneA), transcribe: async () => ({ ok: true, text: readSentence }),
+  })
+  const autoOutcome = await autoStop.result
+  assert(autoOutcome.kind === 'result' && autoOutcome.mock === false
+    && autoOutcome.coverage.coverage === 1 && autoOutcome.durationMs === 1800,
+  'S2.5 录满 10 秒自动结束：走同一条 ASR → 词级覆盖路径，不打分')
+
+  const doneB = { current: null }
+  const manual = wlPro.startMediaReadAloudAttempt({
+    sentence: readSentence, maxMs: 60_000, supported: () => true, skipMeter: true,
+    record: fakeRecord(doneB), transcribe: async () => ({ ok: true, text: readSentence }),
+  })
+  await new Promise((r) => setTimeout(r, 18))
+  manual.stop()
+  const manualOutcome = await manual.result
+  assert(manualOutcome.kind === 'result' && manualOutcome.coverage.coverage === 1,
+  'S2.5 中途点停止：立刻结束录音并出结果，不必等到 10 秒')
+
+  const doneC = { current: null }
+  const silent = wlPro.startMediaReadAloudAttempt({
+    sentence: readSentence, maxMs: 12, supported: () => true, skipMeter: true,
+    record: fakeRecord(doneC), transcribe: async () => ({ ok: false, failure: { reason: 'empty' } }),
+  })
+  const silentOutcome = await silent.result
+  assert(silentOutcome.kind === 'degrade' && silentOutcome.failure === 'empty',
+  'S2.5 转写失败：显式降级为自评，绝不伪造识别结果')
+
   assert(Object.keys(wlTips.PRONUNCIATION_TIPS).length >= 15,
     '词库为 15+ 个词登记了静态发音小提示')
   assert(String(wlTips.pronunciationTipFor('ability')).includes('重音')
@@ -2450,12 +2544,20 @@ window.__mountStep = (el, entry) => {
       assert(bodyText().includes('英文标注已显示') && bodyText().includes(entry.imageAlt),
         'S2 配图先无标注，点开后显示英文 imageAlt（不含中文释义）')
     }
+    assert(!document.querySelector('[data-testid="read-aloud"]')
+      && !document.querySelector('[data-testid="readaloud-stop"]')
+      && !buttons().some((b) => /去拼写/.test(b.textContent || '')),
+    `第 ${i + 1} 个词：S2 学习区不提前渲染 S2.5 录音节点与下一步按钮（步骤互斥）`)
     click(/我认识/, `第 ${i + 1} 个词完成 S2 自评`)
     await tick(120)
 
     /* ---- S2.5 跟读朗读：S2 之后、S3 之前（验收 1/2/3/4/6/7/10） ---- */
     assert(!!document.querySelector('[data-testid="read-aloud"]') && !bodyText().includes('S3 · 拼写'),
       `第 ${i + 1} 个词：S2 之后先进入 S2.5 跟读，不直接跳 S3`)
+    assert(!bodyText().includes('揭晓释义')
+      && !!document.querySelector('.wl-stage-readaloud')
+      && !!document.querySelector('.wl-ra-actions'),
+    `第 ${i + 1} 个词：S2.5 录音区不残留释义卡，舞台单屏化且操作条 sticky 固定`)
     if (i === 0) {
       const ra0 = readAloudText()
       assert(ra0.includes('跟读这句 · S2.5') && ra0.includes('再听一遍')
@@ -2684,7 +2786,7 @@ window.__mountStep = (el, entry) => {
     'MutationObserver', 'DOMParser', 'FileReader', 'Blob', 'File', 'HTMLInputElement', 'HTMLTextAreaElement']) {
     try { Object.defineProperty(globalThis, key, { value: w2[key], writable: true, configurable: true }) } catch { /* ignore */ }
   }
-  await import(pathToFileURL(path.join(assetDir, jsFile)).href + '?reload=2')
+  await importBundle(pathToFileURL(path.join(assetDir, jsFile)).href + '?reload=2')
   await tick(250)
   const persistedXp = JSON.parse(snapshot.lingua_profile).xp
   assert(bodyText().includes(`${persistedXp} XP`), `刷新后 XP ${persistedXp} 仍在`)
@@ -2757,7 +2859,7 @@ window.__mountStep = (el, entry) => {
     'MutationObserver', 'DOMParser', 'FileReader', 'Blob', 'File', 'HTMLInputElement', 'HTMLTextAreaElement']) {
     try { Object.defineProperty(globalThis, key, { value: w3[key], writable: true, configurable: true }) } catch { /* ignore */ }
   }
-  await import(pathToFileURL(path.join(assetDir, jsFile)).href + '?reload=3')
+  await importBundle(pathToFileURL(path.join(assetDir, jsFile)).href + '?reload=3')
   await tick(260)
   for (const k of keys) assert(w3.localStorage.getItem(k) !== null, `二次刷新后 localStorage 键存在：${k}`)
   clickExact('词场', '二次刷新后进入词场')
@@ -3152,7 +3254,7 @@ window.__mountStep = (el, entry) => {
   const w5 = dom5.window
   w5.localStorage.setItem('lingua_profile', JSON.stringify(oldProfile))
   bindGlobals(w5)
-  await import(bundleUrl + '?reload=5')
+  await importBundle(bundleUrl + '?reload=5')
   await tick(260)
   const migrated = JSON.parse(w5.localStorage.getItem('lingua_growth'))
   assert(migrated.xp === 420 && migrated.streak === 9 && migrated.lastActiveDate === '2026-11-10'
@@ -3176,7 +3278,7 @@ window.__mountStep = (el, entry) => {
   const w6 = dom6.window
   for (const [k, v] of Object.entries(snap5)) if (v !== null) w6.localStorage.setItem(k, v)
   bindGlobals(w6)
-  await import(bundleUrl + '?reload=6')
+  await importBundle(bundleUrl + '?reload=6')
   await tick(260)
   assert(JSON.parse(w6.localStorage.getItem('lingua_growth')).xp === 420,
     '二次启动不重复迁移，不用旧 profile 覆盖后续积累的 XP')
@@ -3433,7 +3535,7 @@ window.__mountStep = (el, entry) => {
   cw.localStorage.setItem('lingua_texts', JSON.stringify([{ id: 'legacy-text', topic: 'Legacy Text', cefr: 'B1',
     sourceText: 'legacy', summary: '', keywords: [], phrases: [], grammar: [], scenarios: [], createdAt: 1 }]))
   ctBindGlobals(cw)
-  await import(ctBundle + '?ct=1')
+  await importBundle(ctBundle + '?ct=1')
   await tick(260)
   assert(JSON.parse(cw.localStorage.getItem('lingua_profile')).xp === 777
     && JSON.parse(cw.localStorage.getItem('lingua_texts'))[0].topic === 'Legacy Text',
@@ -3547,7 +3649,7 @@ window.__mountStep = (el, entry) => {
   const cw2 = ctDom2.window
   for (const [k, v] of Object.entries(ctSnap)) if (v !== null) cw2.localStorage.setItem(k, v)
   ctBindGlobals(cw2)
-  await import(ctBundle + '?ct=2')
+  await importBundle(ctBundle + '?ct=2')
   await tick(260)
   assert(JSON.parse(cw2.localStorage.getItem('lingua_china_track')).completed.A01
     && JSON.parse(cw2.localStorage.getItem('lingua_review_queue')).some((r) => r.id === 'china-A01')
@@ -3749,7 +3851,7 @@ window.__mountStep = (el, entry) => {
   const lvDom = lvMakeDom()
   const lw = lvDom.window
   lvBindGlobals(lw)
-  await import(lvBundle + '?lv=1')
+  await importBundle(lvBundle + '?lv=1')
   await tick(260)
   assert(!!document.querySelector('[data-testid="daily-plan-task"]')
     && document.querySelector('[data-testid="daily-plan-task"]').textContent.includes('按当前等级 B1'),
@@ -3888,7 +3990,7 @@ window.__mountStep = (el, entry) => {
   const lw2 = lvDom2.window
   for (const [k, v] of Object.entries(lvSnap)) if (v !== null) lw2.localStorage.setItem(k, v)
   lvBindGlobals(lw2)
-  await import(lvBundle + '?lv=2')
+  await importBundle(lvBundle + '?lv=2')
   await tick(260)
   const lvRestored = JSON.parse(lw2.localStorage.getItem('lingua_level_preference'))
   assert(lvRestored.active === 'B2' && lvRestored.showAllLevels === true
@@ -4157,7 +4259,7 @@ window.__mountStep = (el, entry) => {
   vcBindGlobals(vw)
   try { Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: FakeUtterance, writable: true, configurable: true }) } catch { /* ignore */ }
   const vcBundle = pathToFileURL(path.join(assetDir, jsFile)).href
-  await import(vcBundle + '?vc=1')
+  await importBundle(vcBundle + '?vc=1')
   await tick(300)
 
   /* 走到对话页 */
@@ -4277,7 +4379,7 @@ window.__mountStep = (el, entry) => {
     for (const [k, v] of Object.entries(vcSnap)) if (v !== null) vw2.localStorage.setItem(k, v)
     vcBindGlobals(vw2)
     try { Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: FakeUtterance, writable: true, configurable: true }) } catch { /* ignore */ }
-    await import(vcBundle + '?vc=2')
+    await importBundle(vcBundle + '?vc=2')
     await tick(300)
     const vcAfter = JSON.parse(vw2.localStorage.getItem('lingua_voice_preferences'))
     assert(vcAfter.global.autoRead === true && vcAfter.global.accent === vcPrefsNow.global.accent,
@@ -4295,7 +4397,7 @@ window.__mountStep = (el, entry) => {
     vw3.SpeechSynthesisUtterance = FakeUtterance
     vcBindGlobals(vw3)
     try { Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: FakeUtterance, writable: true, configurable: true }) } catch { /* ignore */ }
-    await import(vcBundle + '?vc=3')
+    await importBundle(vcBundle + '?vc=3')
     await tick(300)
     click(/Try an example/, '载入示例文本')
     await tick(120)
@@ -4334,7 +4436,7 @@ window.__mountStep = (el, entry) => {
     vw4.SpeechSynthesisUtterance = FakeUtterance
     vcBindGlobals(vw4)
     try { Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: FakeUtterance, writable: true, configurable: true }) } catch { /* ignore */ }
-    await import(vcBundle + '?vc=4')
+    await importBundle(vcBundle + '?vc=4')
     await tick(300)
     click(/Try an example/, '载入示例文本')
     await tick(120)
@@ -4356,7 +4458,7 @@ window.__mountStep = (el, entry) => {
     const vw5 = vcDom5.window
     // 不注入 speechSynthesis：模拟浏览器不支持
     vcBindGlobals(vw5)
-    await import(vcBundle + '?vc=5')
+    await importBundle(vcBundle + '?vc=5')
     await tick(300)
     click(/Try an example/, '载入示例文本')
     await tick(120)
@@ -6911,9 +7013,16 @@ window.__mountLab = (el, entry) => {
     assert(diagSrc.includes('请读完再点一次') && ffCssSrc.includes('@keyframes pron-mic-pulse')
       && ffCssSrc.includes('.pron-mic-live { animation: none; }'),
     '手动模式·诊断组件与 CSS：全部改手动文案，波形动画遵守 prefers-reduced-motion')
-    assert(!/RECORD_TIMEOUT_MS|maxRecordingMs/.test(readAloudSrc)
+    assert(!readAloudSrc.includes('setTimeout(')
       && /setTimeout[\s\S]{0,120}manualStop/.test(readAloudSrc) === false,
-    '手动模式·跟读组件：不再渲染自动停止时长，服务层无 setTimeout 自动结算')
+    '手动模式·跟读组件：组件层无自动停止定时器（10 秒上限只在服务层，speech.ts 铁律不动）')
+    const pronServiceSrc = fs.readFileSync(path.join(root, 'src/services/pronunciation.ts'), 'utf8')
+    assert(pronServiceSrc.includes('export function startMediaReadAloudAttempt')
+      && pronServiceSrc.includes('const record = opts.record ?? startRecording')
+      && pronServiceSrc.includes('await record({')
+      && pronServiceSrc.includes('transcribeAudioBlob')
+      && /setTimeout\(\(\) => \{[\s\S]{0,160}\.stop\(\)/.test(pronServiceSrc),
+    'S2.5 底层统一：英语真实模式复用俄语的 MediaRecorder + 服务端 ASR，10 秒上限在服务层自动 stop')
 
     /* ---------- Desktop Pet：悬浮布局 + 四态状态机 + 纯 CSS 动画 ---------- */
     assert(ffTypesSrc.includes("export type DesktopPetState = 'idle' | 'thinking' | 'speaking' | 'happy'")
@@ -7640,7 +7749,7 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     // 返回首页，不给后续断言留状态污染
     clickExact('学习', 'Query 测试后回到学习页')
     await tick(100)
-    assert(bodyText().includes('把一段英文'), '运行时：查询页返回后首页正常')
+    assert(bodyText().includes('把一段文字，变成一场对话'), '运行时：查询页返回后首页正常')
   }
 
   /* ============ [查询修复] 设置页 ↔ 查询页 语言双向绑定 ============ */
@@ -7937,9 +8046,10 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   const queryPageSrc = fs.readFileSync(path.join(root, 'src/pages/Query.tsx'), 'utf8')
   const queryNavSrc = fs.readFileSync(path.join(root, 'src/components/Layout.tsx'), 'utf8')
   assert(queryTypesSrc.includes("| 'query'")
-    && queryAppSrc.includes("import { Query } from './pages/Query'")
+    && (queryAppSrc.includes("import { Query } from './pages/Query'")
+      || queryAppSrc.includes("const Query = createLazyPage(() => import('./pages/Query')"))
     && queryAppSrc.includes('query: <Query />'),
-  '查询模块接入 state 机：View 加 query + App PAGES 接线')
+  '查询模块接入 state 机：View 加 query + App PAGES 接线（兼容代码分割后的懒加载）')
   assert(queryHomeSrc.includes('data-testid="home-query-entry"')
     && queryHomeSrc.includes("navigate('query')"),
   '首页提供查询工具入口，navigate(query) 进入（不新增底部导航项）')
@@ -8525,6 +8635,17 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && wordPackLibSrc.includes('data-testid={`wordpack-study-${p.id}`}')
     && wordPackLibSrc.includes('startPackSession(app, p)'),
   '包库组件：纯 CEFR 整级包（legacy 分支已删）+ manifest 动态渲染 + 下载/进度/开始学习三态')
+  // 英俄一致：两套语言共用同一词库中心与包库组件，语言仅是过滤参数，无语言分叉
+  assert((deckPickerSrc.match(/<WordPackLibrary lang=/g) || []).length === 1
+    && deckPickerSrc.includes("<WordPackLibrary lang={showRussian ? 'ru' : 'en'} />")
+    && !wlHomeSrc.includes('<WordPackLibrary')
+    && wlHomeSrc.includes("data.settings.wordLanguage ?? 'en'")
+    && wordPackLibSrc.includes('if (p.lang !== lang) continue')
+    && wordPackLibSrc.includes('data-testid={`wordpack-group-${band}`}')
+    && wordPackLibSrc.includes('data-testid={`wordpack-card-${p.id}`}')
+    && !wordPackLibSrc.includes('第 ${i + 1} 片')
+    && wordPackLibSrc.includes('startPackSession(app, p)'),
+  '英俄一致：同一词库中心双 Tab + 同一包库组件按 lang 过滤 + 整级包三态，首页零平铺')
   assert(document.querySelectorAll('nav button').length === 7,
   '阶段 3–5 后底部导航仍为 7 项')
 
@@ -8738,6 +8859,38 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   wordSource.uninstallOfflineWordSource()
   wordSource.setOfflinePackBackend(null)
 
+  // 英语 7 库并集矩阵：逐库注入专属包，内置词条零删改、同形内置优先、不串进其他库
+  const enDeckIds = ['junior_3500', 'senior_5000', 'cet4', 'cet6', 'ielts_55', 'ielts_65', 'ielts_75']
+  let matrixBuiltinOk = true
+  let matrixIsolationOk = true
+  for (const deckId of enDeckIds) {
+    const dp = realManifest.packages.find((p) => p.id === `pack-${deckId}`)
+    const dbytes = fs.readFileSync(path.join(root, 'dist', 'offline-packs', dp.file))
+    const dentries = zlib.gunzipSync(dbytes).toString('utf8').trim().split('\n').filter(Boolean)
+      .map((l) => ({ ...JSON.parse(l), packId: dp.id }))
+    const dBackend = wordSource.createMemoryOfflineBackend()
+    await dBackend.putPack({ ...dp, status: 'ready', chunksDone: 0, chunksTotal: 0,
+      downloadedAt: Date.now(), dataVersion: realManifest.generatedAt })
+    await dBackend.putEntries(dentries)
+    wordSource.setOfflinePackBackend(dBackend)
+    await wordSource.installOfflineWordSource()
+    const builtin = wordSource.builtinShard(deckId)
+    const merged = wordSource.firstShard(deckId)
+    const mergedMap = new Map(merged.map((w) => [w.word.toLowerCase(), w]))
+    if (!builtin.every((w) => mergedMap.get(w.word.toLowerCase())?.meaningZh === w.meaningZh)) matrixBuiltinOk = false
+    // legacy 专属包是「老词库同形词备份」，全部被内置优先吸收、零新增属于预期；
+    // CEFR 整级包的新词增量由后面的 A2 闭环断言单独锁死。
+    if (enDeckIds.filter((x) => x !== deckId).some((other) =>
+      wordSource.firstShard(other).some((w) => w.tags.includes(`legacy:${deckId}`)))) matrixIsolationOk = false
+    wordSource.uninstallOfflineWordSource()
+    wordSource.setOfflinePackBackend(null)
+  }
+  assert(matrixBuiltinOk && matrixIsolationOk,
+    '英语 7 库并集矩阵：逐库专属包注入后内置词条零删改、同形内置优先、不串进其他库')
+  assert(wordSource.firstShard('cet4').length === wordSource.builtinShard('cet4').length
+    && !wordSource.firstShard('cet4').some((w) => w.tags.includes('legacy:cet4')),
+  '英语并集保护：卸载包后 firstShard 回到纯内置，注入为幂等可撤销')
+
   // 下载 → 开始学习闭环：真实 A2 CEFR 包注入 → startPackSession 只从该包取 5 个新词
   const a2pack = realManifest.packages.find((p) => p.id === 'en-a2')
   const a2bytes = fs.readFileSync(path.join(root, 'dist', 'offline-packs', a2pack.file))
@@ -8770,6 +8923,42 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '运行时闭环：下载真实 A2 包后点开始学习，草稿 5 词全部来自包内且含老词库没有的新词')
   wlFlow.uninstallOfflineWordSource()
   wlFlow.setOfflinePackBackend(null)
+
+  // 英语闭环双样本：CET4 专属包按 legacyDeck 归库；C1 整级包按等级映射归库
+  for (const [pid, expectDeck] of [
+    ['pack-cet4', 'cet4'],
+    ['en-c1', wordSource.levelToDeckId('en', 'C1')],
+  ]) {
+    const ep = realManifest.packages.find((p) => p.id === pid)
+    const ebytes = fs.readFileSync(path.join(root, 'dist', 'offline-packs', ep.file))
+    const eentries = zlib.gunzipSync(ebytes).toString('utf8').trim().split('\n').filter(Boolean)
+      .map((l) => ({ ...JSON.parse(l), packId: ep.id }))
+    const ewords = new Set(eentries.map((e) => e.lemmaNormalized.toLowerCase()))
+    const eBackend = wlFlow.createMemoryOfflineBackend()
+    await eBackend.putPack({ ...ep, status: 'ready', chunksDone: 0, chunksTotal: 0,
+      downloadedAt: Date.now(), dataVersion: realManifest.generatedAt })
+    await eBackend.putEntries(eentries)
+    wlFlow.setOfflinePackBackend(eBackend)
+    let eNext = null
+    let eView = ''
+    const eApp = {
+      data: {
+        wordDailyQuota: { date: '2000-01-01', limit: 30, newWordsLearned: 0 },
+        wordProgress: { words: {}, version: 1 },
+      },
+      update: (fn) => { eNext = fn(eApp.data) },
+      navigate: (v) => { eView = v },
+      notify: () => {},
+    }
+    await wlFlow.startPackSession(eApp, ep)
+    const enPackDraft = eNext?.wordSessionDraft
+    assert(eView === 'wordSession' && enPackDraft?.words?.length === 5
+      && enPackDraft.words.every((w) => ewords.has(w))
+      && enPackDraft.deckId === expectDeck,
+    `英语闭环：${pid} 下载后点开始学习，5 词全部来自包内且归库 ${expectDeck}`)
+    wlFlow.uninstallOfflineWordSource()
+    wlFlow.setOfflinePackBackend(null)
+  }
 
   /* ============ 全局返回：应用内返回按钮 + 系统返回键拦截（纯 state 机，无 URL 路由） ============ */
   const navSrc = fs.readFileSync(path.join(root, 'src/lib/navigationHistory.ts'), 'utf8')
@@ -9057,9 +9246,822 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && bodyText().includes('清除这条鱼的记忆'),
   '运行时：设置页展示鱼的记忆区域与清除按钮')
 
+  /* ============ CET 历年真题：解析脚本 / 离线包 / 独立库 / 入口 / 演练 ============ */
+  const cetScript = fs.readFileSync(path.join(root, 'scripts', 'parse-cet-exams.js'), 'utf8')
+  const cleanCetScript = stripComments(cetScript)
+  assert(cleanCetScript.includes("--db <path>") && cleanCetScript.includes("--input <dir>")
+    && cleanCetScript.includes("--fixture") && cleanCetScript.includes("--dry-run")
+    && cleanCetScript.includes("gzipSync") && cleanCetScript.includes("node:sqlite"),
+  'CET 解析脚本：SQLite / JSON 双输入 + fixture + dry-run + gzip 打包')
+
+  const cet = await import(pathToFileURL(path.join(root, 'scripts', 'parse-cet-exams.js')).href)
+  assert(cet.normalizeAnswer('therefore', [{ key: 'B', text: 'therefore' }]) === 'B'
+    && cet.normalizeAnswer('C', [{ key: 'A', text: 'x' }, { key: 'C', text: 'y' }]) === 'C'
+    && cet.normalizeAnswer('D', [{ key: 'A', text: 'x' }]) === ''
+    && cet.normalizeAnswer('第三方参考答案', [{ key: 'A', text: 'x' }]) === '',
+  '答案清洗：字母直接保留 / 单词映射字母 / 越界字母与非字母一律置空')
+  assert(cet.mapSection('reading2') === 'reading' && cet.mapSection('cloze') === 'reading'
+    && cet.mapSection('matching') === 'reading' && cet.mapSection('listening') === 'listening'
+    && cet.mapSection('translation') === 'translation' && cet.mapSection('writing') === null,
+  '题型映射：cloze/matching 并入 reading，writing 直接排除')
+  assert(cet.FORBIDDEN_KEYS.includes('analysis_text') && cet.FORBIDDEN_KEYS.includes('evidence_urls')
+    && cet.FORBIDDEN_KEYS.includes('translation_json') && !cet.FORBIDDEN_KEYS.includes('question'),
+  '合规黑名单覆盖解析 / 证据 / 译文，题干原文不在黑名单')
+
+  const fixture = cet.fixtureSource()
+  const parsed = cet.buildRecords(fixture)
+  assert(parsed.stats.questions === 5 && parsed.stats.droppedWriting === 1
+    && parsed.stats.noAnswer === 1 && (parsed.stats.removedFields.analysis_text || 0) >= 1,
+  'fixture 清洗：剔除作文、翻译题答案留空、第三方解析字段被计数剔除')
+  assert(parsed.records.every((r) => ['reading', 'listening', 'translation'].includes(r.part)
+    && r.questions.every((q) => !q.answer || /^[A-Z]$/.test(q.answer)))
+    && parsed.records.find((r) => r.part === 'listening')?.materials.some((m) => m.kind === 'transcript'),
+  '统一结构：part 受控、答案仅字母、听力题带文字稿')
+  const noisyStem = (i) => `${i}:` + Array.from({ length: 220 }, (_, k) =>
+    String.fromCharCode(33 + ((i * 31 + k * 7) % 90))).join('')
+  const packed = cet.planSlices(cet.buildRecords({ ...fixture,
+    questions: Array.from({ length: 160 }, (_, i) => ({
+      uid: `2023-06-${i + 1}:reading1:1`, paper_key: `2023-06-${i + 1}`, section: 'reading1', q_no: 1,
+      stem: noisyStem(i),
+      options_json: [{ key: 'A', text: 'a' }, { key: 'B', text: 'b' }, { key: 'C', text: 'c' }, { key: 'D', text: 'd' }],
+      answer: 'A', analysis_text: 'MUST NOT APPEAR',
+    })),
+  }).records, 900)
+  const packedIds = packed.flatMap((s) => s.records.map((r) => r.id))
+  assert(packed.length > 1 && packed.every((s) => s.gz.length <= 900)
+    && !packed.some((s) => s.body.includes('MUST NOT APPEAR'))
+    && packedIds.length === 160 && new Set(packedIds).size === 160,
+  '切片：gzip 不超上限、解析文本零残留、跨包不重复累积')
+
+  /* --- 真实 SQLite 直读脚本：内存库 fixture，验证列白名单与四类题型适配 --- */
+  const cetSqliteSrc = fs.readFileSync(path.join(root, 'scripts', 'parse-cet-sqlite.js'), 'utf8')
+  const cleanCetSqliteSrc = stripComments(cetSqliteSrc)
+  assert(cleanCetSqliteSrc.includes("better-sqlite3")
+    && cleanCetSqliteSrc.includes("SELECT name FROM sqlite_master WHERE type='table'")
+    && cleanCetSqliteSrc.includes('readWhitelisted') && cleanCetSqliteSrc.includes('adaptSource')
+    && cleanCetSqliteSrc.includes('--inspect') && cleanCetSqliteSrc.includes('audit.json'),
+  '真实 SQLite 脚本：better-sqlite3 + 列白名单 + 表发现 + 审计文件')
+  const cetSqlite = await import(pathToFileURL(path.join(root, 'scripts', 'parse-cet-sqlite.js')).href)
+  assert(cetSqlite.QUESTION_COLUMNS.includes('stem') && !cetSqlite.QUESTION_COLUMNS.includes('analysis_text')
+    && !cetSqlite.QUESTION_COLUMNS.includes('answer_source')
+    && cetSqlite.MATERIAL_COLUMNS.includes('content_json') && !cetSqlite.MATERIAL_COLUMNS.includes('translation_json')
+    && cetSqlite.FORBIDDEN_COLUMNS.includes('sentence_insights')
+    && cetSqlite.FORBIDDEN_COLUMNS.includes('reference_translation'),
+  '列白名单：解析/译文/溯源列不在 SELECT 列表，字面进不了内存')
+
+  const memDb = new (await import('better-sqlite3')).default(':memory:')
+  memDb.exec(`
+    CREATE TABLE papers (id INTEGER PRIMARY KEY, paper_key TEXT, year INTEGER, month INTEGER,
+      set_no INTEGER, exam_type TEXT, audio_path TEXT, shared_sources_json TEXT);
+    CREATE TABLE questions (id INTEGER PRIMARY KEY, uid TEXT, paper_id INTEGER, paper_key TEXT,
+      section TEXT, q_no INTEGER, group_key TEXT, stem TEXT, options_json TEXT, answer TEXT,
+      answer_source TEXT, analysis_text TEXT, analysis_json TEXT, source_file TEXT);
+    CREATE TABLE section_materials (id INTEGER PRIMARY KEY, paper_id INTEGER, section TEXT,
+      group_key TEXT, directions TEXT, content_json TEXT, translation_json TEXT, analysis_text TEXT);
+  `)
+  const mq = (s) => JSON.stringify(s)
+  memDb.prepare(`INSERT INTO papers VALUES (1,'2023-06-1',2023,6,1,'cet6','audio/a.m4a','{"url":"x"}')`).run()
+  memDb.prepare(`INSERT INTO papers VALUES (2,'2026-kaoyan-1',2026,1,1,'kaoyan','','')`).run()
+  const insQ = memDb.prepare('INSERT INTO questions (uid,paper_id,paper_key,section,q_no,group_key,stem,options_json,answer,answer_source,analysis_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+  const opts4 = mq([{ key: 'A', text: 'a' }, { key: 'B', text: 'b' }, { key: 'C', text: 'c' }, { key: 'D', text: 'd' }])
+  insQ.run('2023-06-1:listening:1', 1, '2023-06-1', 'listening', 1, 'g1', null, opts4, 'A', 'third-party', 'SECRET_ANALYSIS')
+  insQ.run('2023-06-1:matching:36', 1, '2023-06-1', 'matching', 36, '', 'Statement one', '[]', 'B', '', 'SECRET_ANALYSIS')
+  insQ.run('2023-06-1:cloze:26', 1, '2023-06-1', 'cloze', 26, 'bank', 'blank __(26)__', opts4, 'C', '', 'SECRET_ANALYSIS')
+  insQ.run('2023-06-1:reading1:46', 1, '2023-06-1', 'reading1', 46, 'passage', 'Reading question', opts4, 'D', '', 'SECRET_ANALYSIS')
+  insQ.run('2023-06-1:translation:1', 1, '2023-06-1', 'translation', 1, '', 'Directions: Answer Sheet 2.', '[]', null, '', 'SECRET_ANALYSIS')
+  insQ.run('2023-06-1:writing:1', 1, '2023-06-1', 'writing', 1, '', 'Write an essay.', '[]', '', '', 'SECRET_ANALYSIS')
+  insQ.run('2026-kaoyan-1:reading1:1', 2, '2026-kaoyan-1', 'reading1', 1, 'passage', 'Kaoyan only', opts4, 'A', '', 'SECRET_ANALYSIS')
+  const insM = memDb.prepare('INSERT INTO section_materials (paper_id,section,group_key,directions,content_json,translation_json,analysis_text) VALUES (?,?,?,?,?,?,?)')
+  insM.run(1, 'listening', 'g1', '', mq({ groups: [{ lines: [{ speaker: 'M', en: 'Hello there', cn: '你好' }] }], sentence_insights: 'SECRET_INSIGHT' }), 'SECRET_TRANS', 'SECRET_ANALYSIS')
+  insM.run(1, 'matching', '', '', mq({ paragraphs: [{ label: 'A', text: 'Para A' }, { label: 'B', text: 'Para B' }], sentence_insights: 'SECRET_INSIGHT' }), '', '')
+  insM.run(1, 'cloze', 'bank', '', mq({ passage: 'Some passage', word_bank: [{ key: 'A', text: 'a' }], sentence_insights: 'SECRET_INSIGHT' }), '', '')
+  insM.run(1, 'reading1', 'passage', '', mq({ passage: 'Reading passage', sentence_insights: 'SECRET_INSIGHT' }), '', '')
+  insM.run(1, 'translation', 'prompt', '', mq({ prompt: 'Directions: Answer Sheet 2.\n这是一段中文。', reference_translation: 'SECRET_TRANS', sentence_notes: 'SECRET_NOTES' }), 'SECRET_TRANS', '')
+  const schemaSeen = cetSqlite.inspectSchema(memDb)
+  assert(schemaSeen.length === 3 && schemaSeen.find((t) => t.name === 'questions').columns.includes('analysis_text'),
+    '真实库 --inspect：sqlite_master 表发现与字段列出')
+  const memRaw = cetSqlite.readWhitelisted(memDb)
+  assert(!('analysis_text' in memRaw.questions[0]) && !('answer_source' in memRaw.questions[0])
+    && memRaw.skippedColumns.questions.includes('analysis_text')
+    && memRaw.skippedColumns.materials.includes('translation_json'),
+  '真实库读取：解析列与译文列未被 SELECT，跳过列进入审计')
+  const adaptedResult = cetSqlite.adaptSource(memRaw)
+  const adapted = adaptedResult.source
+  assert(!adapted.questions.some((q) => /kaoyan/i.test(q.uid))
+    && adaptedResult.audit.excludedKaoyanPapers === 1
+    && adapted.questions.find((q) => q.section === 'listening')?.stem.startsWith('Listen to the recording'),
+  '真实库适配：kaoyan 整卷排除，听力空题干按文字稿合成')
+  const matchQ = adapted.questions.find((q) => q.section === 'matching')
+  const transQ = adapted.questions.find((q) => q.section === 'translation')
+  assert(matchQ && JSON.parse(matchQ.options_json).length === 2 && matchQ.answer === 'B'
+    && transQ?.stem.includes('这是一段中文') && !transQ.stem.includes('Directions'),
+  '真实库适配：matching 从段落生成选项，翻译题干取中文段落而非 Directions')
+  const adaptedRecords = cet.buildRecords(adapted).records
+  assert(!JSON.stringify(adaptedRecords).includes('SECRET_ANALYSIS')
+    && !JSON.stringify(adaptedRecords).includes('SECRET_INSIGHT')
+    && !JSON.stringify(adaptedRecords).includes('SECRET_TRANS')
+    && !JSON.stringify(adaptedRecords).includes('你好'),
+  '真实库端到端：解析列 / 中文译文 / 第三方解析全部零残留')
+  memDb.close()
+
+  const cetPackDir = path.join(root, 'dist', 'offline-packs', 'cet-exams')
+  const cetManifestPath = path.join(cetPackDir, 'manifest.json')
+  assert(fs.existsSync(cetManifestPath), '构建产物含独立 dist/offline-packs/cet-exams/manifest.json')
+  const cetManifest = JSON.parse(fs.readFileSync(cetManifestPath, 'utf8'))
+  const mainManifest = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'offline-packs', 'manifest.json'), 'utf8'))
+  assert(!mainManifest.packages.some((p) => p.kind === 'cet-exam') && mainManifest.packages.length === 17,
+  '主 manifest 的 17 包冻结不变，真题包只进独立清单')
+  assert(cetManifest.kind === 'cet-exam' && cetManifest.packages.length > 0
+    && cetManifest.packages.every((p) => p.bytes <= 2 * 1024 * 1024 && p.sha256 && p.rawSha256),
+  '真题清单：单包 ≤2MB 且双哈希齐全')
+  let cetRows = 0
+  for (const p of cetManifest.packages) {
+    const buf = fs.readFileSync(path.join(cetPackDir, p.file))
+    assert(buf.length === p.bytes && crypto.createHash('sha256').update(buf).digest('hex') === p.sha256,
+      `真题包 ${p.id} 字节与 sha256 可核验`)
+    const text = zlib.gunzipSync(buf).toString('utf8')
+    assert(crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex') === p.rawSha256,
+      `真题包 ${p.id} 原文哈希可核验`)
+    for (const line of text.trim().split('\n').filter(Boolean)) {
+      const row = JSON.parse(line)
+      cetRows += 1
+      assert(!/"(analysis_text|analysis_json|answer_source|evidence_urls|evidence_page|translation_json|reference_translation|sentence_insights|sentence_notes|explanation|note|notes|labels)":/.test(line)
+        && !/参考答案|第三方解析|答案依据/.test(line)
+        && row.questions.every((q) => !q.answer || /^[A-Z]$/.test(q.answer))
+        && (row.part !== 'translation' || row.questions.every((q) => q.answer === '' && q.requiresAi === true)),
+      `真题记录 ${row.id} 零解析字段、答案仅字母、翻译题留空`)
+    }
+  }
+  assert(cetRows > 0, '真题包至少含一条可核验记录')
+
+  const cetDb = await loadModule('src/lib/cetExamDb.ts', 'cetdb')
+  assert(cetDb.CET_EXAM_DB_NAME === 'lingua_cet_exam_store' && cetDb.CET_EXAM_DB_VERSION === 1
+    && cetDb.STORE_CET_SETS === 'cet_exam_sets' && cetDb.STORE_CET_PACKS === 'cet_exam_packs'
+    && cetDb.STORE_CET_PROGRESS === 'cet_exam_progress',
+  '真题独立库 v1：三表命名固定，不与 lexicon_entries 混用')
+  const cleanCetDbSrc = stripComments(fs.readFileSync(path.join(root, 'src', 'lib', 'cetExamDb.ts'), 'utf8'))
+  assert(cleanCetScript.includes('node:sqlite') && !cleanCetDbSrc.includes('localStorage'),
+  '真题链路零新增 localStorage 键')
+  const cetBackend = cetDb.createMemoryCetExamBackend()
+  await cetDb.setCetExamBackend(cetBackend)
+  const sampleSet = {
+    id: 'cet4-2023-06-1-reading', examType: 'CET4', year: 2023, month: 6, setNo: 1, part: 'reading',
+    materials: [], questions: [{ qNo: 1, question: 'Q', options: [{ key: 'A', text: 'a' }], answer: 'A' }],
+    packId: 'cet4-2023-2023', dataVersion: 'test', importedAt: 0,
+  }
+  assert(await cetBackend.putSets([sampleSet]) === 1 && (await cetBackend.listSets()).length === 1
+    && (await cetBackend.getSet(sampleSet.id))?.examType === 'CET4'
+    && (await cetBackend.listSetsByExam('CET4', 2023)).length === 1,
+  '真题库写入 / 按 id / 按考试年份索引读取全通')
+  await cetBackend.putProgress({ id: 'cet4-2023-06-1-reading:1', setId: sampleSet.id, qNo: 1,
+    choice: 'A', correct: true, answeredAt: 0, explanation: '我们服务端生成的解析' })
+  assert((await cetBackend.listProgressBySet(sampleSet.id))[0]?.explanation.includes('服务端'),
+  '答题进度只保存服务端生成的解析')
+  assert(await cetBackend.deleteSetsByPack('cet4-2023-2023') === 1 && (await cetBackend.listSets()).length === 0,
+  '删除真题包按 packId 连带清理记录')
+  await cetDb.setCetExamBackend(null)
+
+  const cetPackMod = await loadModule('src/services/cetExamPackService.ts', 'cetpack')
+  const dirty = cetPackMod.sanitizeCetExamRow({ ...sampleSet, analysis_text: 'LEAK', fake: 1 }, 'p1', 'v1')
+  assert(dirty && dirty.packId === 'p1' && !('analysis_text' in dirty) && !('fake' in dirty)
+    && dirty.questions[0].answer === 'A',
+  '下载服务二次白名单重建：混入的解析与未知字段不会落库')
+
+  const homeSrc = fs.readFileSync(path.join(root, 'src', 'pages', 'Home.tsx'), 'utf8')
+  const settingsSrc = fs.readFileSync(path.join(root, 'src', 'pages', 'Settings.tsx'), 'utf8')
+  const appSrc = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')
+  const cetLayoutSrc = fs.readFileSync(path.join(root, 'src', 'components', 'Layout.tsx'), 'utf8')
+  const viewSrc = fs.readFileSync(path.join(root, 'src', 'types.ts'), 'utf8')
+  assert(viewSrc.includes("| 'cetExamLibrary'") && viewSrc.includes("| 'cetExamSession'")
+    && appSrc.includes('cetExamLibrary: <CetExamLibrary />') && appSrc.includes('cetExamSession: <CetExamSession />')
+    && cetLayoutSrc.includes("const CET_EXAM_VIEWS: View[] = ['cetExamLibrary', 'cetExamSession']"),
+  '两个真题视图已注册并归入学习，不新增底栏项')
+  assert(homeSrc.includes('home-cet-exam-entry') && settingsSrc.includes('title="CET 历年真题"')
+    && settingsSrc.includes("navigate('cetExamLibrary')"),
+  '学习页真题演练入口 + 设置页本土资源库下载入口均已挂载')
+  assert(document.querySelectorAll('nav button').length === 7,
+  'CET 模块接入后底部导航仍固定 7 项')
+
+  clickExact('学习', '回学习页检查真题入口')
+  await tick(220)
+  assert(!!document.querySelector('[data-testid="home-cet-exam-entry"]'),
+  '运行时：学习页首屏可见「CET 历年真题演练」入口卡')
+  fire(document.querySelector('[data-testid="home-cet-exam-entry"]'))
+  await tick(240)
+  assert(!!document.querySelector('[data-testid="cet-exam-library"]')
+    && bodyText().includes('第三方解析'),
+  '运行时：真题包管理页挂载并显示合规说明')
+  clickExact('设置', '回设置页检查真题入口')
+  await tick(220)
+  click(/CET 历年真题/, '从本土资源库进入真题页')
+  await tick(240)
+  assert(!!document.querySelector('[data-testid="cet-exam-library"]'),
+  '运行时：设置页「CET 历年真题」可直达包管理页')
+
+  /* ============ 俄语 OpenRussian 词库：解析脚本 / 独立清单 / 词源映射 / 50+ 词 ============ */
+  const ruScriptSrc = fs.readFileSync(path.join(root, 'scripts', 'parse-ru-dictionary.js'), 'utf8')
+  assert(ruScriptSrc.includes('--zh-map') && ruScriptSrc.includes('setZhTranslator')
+    && ruScriptSrc.includes('CC BY-SA 4.0') && ruScriptSrc.includes('forms')
+    && !/analysis|translation_json|reference_translation/.test(stripComments(ruScriptSrc).replace(/[^a-z_]/gi, '')),
+  '俄语脚本：中文释义预留接口 + CC BY-SA 4.0 + 变位 forms，零解析字段')
+
+  const ruDict = await import(pathToFileURL(path.join(root, 'scripts', 'parse-ru-dictionary.js')).href)
+  assert(ruDict.stripStress('челове́к') === 'человек' && ruDict.stripStress('ёлка') === 'ёлка'
+    && ruDict.hasStressMark('челове́к') && !ruDict.hasStressMark('человек')
+    && ruDict.levelForIndex(0) === 'A1' && ruDict.levelForIndex(99999) === 'C2',
+  '纯函数：去组合重音保留 ё、重音识别、六档近似分级')
+
+  const ruRaw = { index: 7, word: 'челове́к', pos: 'noun', en: 'person', forms: {
+    sg_nom: ['челове́к'], sg_gen: ['челове́ка'], sg_dat: ['челове́ку'],
+    sg_acc: ['челове́ка'], sg_inst: ['челове́ком'], sg_prep: ['челове́ке'],
+  }, info: { gender: 'm' } }
+  const ruEntry = ruDict.mapToLexiconEntry(ruRaw)
+  assert(ruEntry.ipaOrStress === 'челове́к' && ruEntry.lemmaNormalized === 'человек'
+    && ruEntry.pos === '名词' && ruEntry.senses[0].def === 'person'
+    && ruEntry.forms.sg_gen[0] === 'челове́ка' && ruEntry.license === 'CC BY-SA 4.0',
+  '字段映射：带重音 lemma + 英文兜底 + 六格变位 + 许可标注')
+  ruDict.setZhTranslator({ человек: '人' })
+  assert(ruDict.mapToLexiconEntry(ruRaw).senses[0].def === '人', '中文释义接口 --zh-map 生效')
+  ruDict.clearZhTranslator()
+
+  // 跨包不重复：同批记录切片后总数守恒（历史坑：flush 后 raw 未重置）
+  const ruBatch = Array.from({ length: 120 }, (_, i) => ({
+    ...ruRaw, index: i, word: `слово${i}`, en: `word ${i}`, forms: {},
+  }))
+  const ruSlices = ruDict.planSlices(ruBatch, 500)
+  assert(ruSlices.length > 1 && ruSlices.every((s) => s.gz.length <= 500)
+    && ruSlices.reduce((n, s) => n + s.records.length, 0) === ruBatch.length
+    && new Set(ruSlices.flatMap((s) => s.records.map((r) => r.word))).size === ruBatch.length,
+  '切片：≤上限、跨包不重复、总数守恒')
+
+  // 独立清单：只读合并，不写主 manifest；双哈希 / 白名单 / packId 全部核验
+  const ruPackDir = path.join(root, 'dist', 'offline-packs', 'ru')
+  const ruManifestPath = path.join(ruPackDir, 'manifest.json')
+  assert(fs.existsSync(ruManifestPath), '构建产物含独立 dist/offline-packs/ru/manifest.json')
+  const ruManifest = JSON.parse(fs.readFileSync(ruManifestPath, 'utf8'))
+  const mainAfterRu = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'offline-packs', 'manifest.json'), 'utf8'))
+  assert(mainAfterRu.packages.length === 17 && ruManifest.packages.length === 6
+    && ruManifest.kind === 'openrussian'
+    && !mainAfterRu.packages.some((p) => p.id.startsWith('ru-open-')),
+  '主 manifest 17 条冻结不变，OpenRussian 6 包只在独立清单')
+  let ruTotal = 0
+  const ruKeys = new Set(['id', 'lemma', 'lemmaNormalized', 'lang', 'pos', 'ipaOrStress', 'senses',
+    'level', 'freq', 'tags', 'source', 'license', 'packId', 'forms'])
+  for (const p of ruManifest.packages) {
+    const buf = fs.readFileSync(path.join(ruPackDir, path.basename(p.file)))
+    assert(buf.length === p.bytes && p.bytes <= 2 * 1024 * 1024
+      && crypto.createHash('sha256').update(buf).digest('hex') === p.sha256
+      && crypto.createHash('sha256').update(zlib.gunzipSync(buf)).digest('hex') === p.rawSha256,
+    `OpenRussian 包 ${p.id}：≤2MB 且双哈希一致`)
+    for (const line of zlib.gunzipSync(buf).toString('utf8').trim().split('\n')) {
+      const e = JSON.parse(line)
+      ruTotal += 1
+      if (ruTotal <= 200) {
+        assert(Object.keys(e).every((k) => ruKeys.has(k)) && e.packId === p.id
+          && e.license === 'CC BY-SA 4.0' && e.lang === 'ru',
+        '词条字段白名单 + packId 归属 + 许可标注')
+      }
+    }
+  }
+  assert(ruTotal === 58821 && ruManifest.stats.totalLemmas === 58821
+    && ruManifest.stats.accentedLemmas > 50000 && ruManifest.stats.totalForms > 500000,
+  '真实词典全量：58,821 词 / 5 万+带重音 / 50 万+变位')
+
+  // 清单合并：fetchManifest 合并独立清单但不改主文件；下载后用内存后端注入词场
+  const ruPackSvc = await loadModule('src/services/offlinePackService.ts', 'offpack-ru')
+  const ruWordSource = await loadModule('src/services/wordSourceProvider.ts', 'wsrc-ru')
+  const mainManifestBytes = new TextEncoder().encode(fs.readFileSync(path.join(root, 'dist', 'offline-packs', 'manifest.json'), 'utf8'))
+  const ruManifestBytes = new TextEncoder().encode(fs.readFileSync(ruManifestPath, 'utf8'))
+  ruPackSvc.setOfflinePackTestHooks({
+    fetcher: async (url) => ({ bytes: url.includes('/ru/manifest.json') ? ruManifestBytes : mainManifestBytes, status: 200 }),
+    decompressor: async (bytes) => zlib.gunzipSync(Buffer.from(bytes)).toString('utf8'),
+    hasher: async (bytes) => crypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+    parser: async (text, packId) => text.trim().split('\n').filter(Boolean).map((line) => ({ ...JSON.parse(line), packId })),
+    estimate: async () => ({ usage: 0, quota: 0 }),
+  })
+  ruPackSvc.setOfflinePackBackend(ruPackSvc.createMemoryOfflineBackend())
+  const ruMerged = await ruPackSvc.fetchManifest()
+  assert(ruMerged.packages.length === 23 && ruMerged.packages.filter((p) => p.id.startsWith('ru-open-')).length === 6
+    && mainAfterRu.packages.length === 17,
+  '运行时清单合并：主 17 + 俄语 6 = 23，磁盘主清单仍 17 条')
+
+  // 下载闭环：用 60 词小包走完整 downloadOfflinePack（真实 3000 词包的全量哈希已在上方静态校验）
+  const a1Pkg = ruManifest.packages.find((p) => p.id === 'ru-open-a1')
+  const a1Bytes = fs.readFileSync(path.join(ruPackDir, path.basename(a1Pkg.file)))
+  const a1Entries = zlib.gunzipSync(a1Bytes).toString('utf8').trim().split('\n')
+    .map((line) => JSON.parse(line))
+  const miniEntries = a1Entries.slice(0, 60)
+  const miniText = miniEntries.map((e) => JSON.stringify(e)).join('\n')
+  const miniGz = zlib.gzipSync(Buffer.from(miniText, 'utf8'), { level: 9 })
+  const miniPkg = {
+    ...a1Pkg, id: 'ru-open-mini', file: 'ru/ru-open-mini.jsonl.pkg', count: miniEntries.length,
+    bytes: miniGz.length, rawBytes: Buffer.byteLength(miniText, 'utf8'),
+    sha256: crypto.createHash('sha256').update(miniGz).digest('hex'),
+    rawSha256: crypto.createHash('sha256').update(Buffer.from(miniText, 'utf8')).digest('hex'),
+  }
+  const miniManifest = { ...ruManifest, packages: [miniPkg] }
+  const miniManifestBytes = new TextEncoder().encode(JSON.stringify(miniManifest))
+  ruPackSvc.setOfflinePackTestHooks({
+    fetcher: async (url, opts) => {
+      if (url.includes('/ru/manifest.json')) return { bytes: miniManifestBytes, status: 200 }
+      if (url.includes('/manifest.json')) return { bytes: mainManifestBytes, status: 200 }
+      const range = opts?.range
+      const slice = range ? miniGz.subarray(range[0], range[1] + 1) : miniGz
+      return { bytes: slice, status: 200 }
+    },
+    decompressor: async (bytes) => zlib.gunzipSync(Buffer.from(bytes)).toString('utf8'),
+    hasher: async (bytes) => crypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+    parser: async (text, packId) => text.trim().split('\n').filter(Boolean).map((line) => ({ ...JSON.parse(line), packId })),
+    estimate: async () => ({ usage: 0, quota: 0 }),
+  })
+  await ruPackSvc.fetchManifest()
+  const ruDl = await ruPackSvc.downloadOfflinePack('ru-open-mini', { chunkSize: 64 * 1024 })
+  assert(ruDl.ok && ruDl.entriesWritten === 60, '运行时：OpenRussian 包走完整下载→校验→落库闭环（60 词小包）')
+
+  // 词场注入：直接把真实 A1 全部 3000 词条放进内存后端，验证 50+ 词不「种子背完」
+  const ruBackend = ruWordSource.createMemoryOfflineBackend()
+  await ruBackend.putPack({ ...a1Pkg, status: 'ready', rawBytes: a1Pkg.rawBytes, downloadedAt: Date.now(), dataVersion: 'test', chunksDone: 0, chunksTotal: 0 })
+  await ruBackend.putEntries(a1Entries.map((e) => ({ ...e, packId: 'ru-open-a1' })))
+  ruWordSource.setOfflinePackBackend(ruBackend)
+  const ruInstalled = await ruWordSource.installOfflineWordSource()
+  assert(ruInstalled.words >= 2900 && ruWordSource.firstShard('ru_a1').length >= 50,
+  '运行时：已下载 A1 包注入后 ru_a1 超过 50 词，不再「种子背完」')
+  const packWord = ruWordSource.firstShard('ru_a1').find((x) => x.wordAccented)
+  assert(packWord && packWord.language === 'ru' && /[\u0300\u0301]/.test(packWord.wordAccented),
+  '运行时：词场词条带重音 wordAccented，S2/S3 渲染不报错')
+  const withCases = ruWordSource.firstShard('ru_a1').find((x) => x.cases?.nom)
+  assert(withCases && withCases.cases.gen && withCases.cases.ins,
+  '运行时：名词六格从 forms 正确映射（nom/gen/ins）')
+  ruWordSource.uninstallOfflineWordSource()
+  ruWordSource.setOfflinePackBackend(null)
+  ruPackSvc.setOfflinePackTestHooks(null)
+  ruPackSvc.setOfflinePackBackend(null)
+
+  const ruAttrSrc = fs.readFileSync(path.join(root, 'src', 'data', 'offlinePackAttribution.ts'), 'utf8')
+  const ruBuilderSrc = fs.readFileSync(path.join(root, 'scripts', 'build-offline-packs.mjs'), 'utf8')
+  assert(ruAttrSrc.includes('Badestrand/russian-dictionary') && ruAttrSrc.includes('CC BY-SA 4.0')
+    && ruBuilderSrc.includes('Badestrand/russian-dictionary') && ruBuilderSrc.includes('CC BY-SA 4.0'),
+  '署名：内置兜底与构建脚本两处均含 OpenRussian / CC BY-SA 4.0，rebuild 不丢失')
+
+  /* ============ 大肥鱼语音升级：服务端 TTS + 语音直发 + 友好建议 ============ */
+  {
+    const ttsFnSrc = fs.readFileSync(path.join(root, 'netlify/functions/tts.ts'), 'utf8')
+    const ttsProviderSrc = fs.readFileSync(path.join(root, 'netlify/lib/ttsEdgeProvider.ts'), 'utf8')
+    const ttsSvcSrc = fs.readFileSync(path.join(root, 'src/services/ttsAudio.ts'), 'utf8')
+    const ttsCatalogSrc = fs.readFileSync(path.join(root, 'src/lib/ttsCatalog.ts'), 'utf8')
+    const coachSrc = fs.readFileSync(path.join(root, 'src/lib/freetalkCoaching.ts'), 'utf8')
+    const ffPageSrc = fs.readFileSync(path.join(root, 'src/pages/FreeTalk.tsx'), 'utf8')
+    const ffHookSrc = fs.readFileSync(path.join(root, 'src/hooks/useFatFishVoice.ts'), 'utf8')
+    const ffFnSrc = fs.readFileSync(path.join(root, 'netlify/functions/freetalk.ts'), 'utf8')
+    const ffSvcSrc = fs.readFileSync(path.join(root, 'src/services/freetalk.ts'), 'utf8')
+    const localServerSrc = fs.readFileSync(path.join(root, 'server.ts'), 'utf8')
+    const storeSrc = fs.readFileSync(path.join(root, 'src/lib/storage.ts'), 'utf8')
+
+    assert(storeSrc.includes('voicePreferences:') && !storeSrc.includes("'lingua_tts_preferences'")
+      && !storeSrc.includes("'lingua_freetalk_goal'"),
+    '二次元音声与练习目标不新增 localStorage 键：只复用既有设置键与第 31 键')
+    assert(ttsFnSrc.includes('checkRateLimit(`tts:${clientIp(req.headers)}`')
+      && ttsFnSrc.includes('fallback: true') && ttsFnSrc.includes('Retry-After')
+      && ttsFnSrc.includes('isTtsVoiceId(raw.voice)'),
+    'TTS 函数：tts: 独立限流桶 + 429 契约 + 音色白名单，非法音色不进上游')
+    assert(ttsProviderSrc.includes("@andresaya/edge-tts") && ttsProviderSrc.includes('动态 import')
+      && ttsProviderSrc.includes('audio-24khz-48kbitrate-mono-mp3'),
+    '服务端 Edge TTS 代理使用开源 edge-tts，动态 import 与业务函数解耦')
+    assert(ttsCatalogSrc.includes('zh-CN-XiaoyiNeural') && ttsCatalogSrc.includes('元气少女')
+      && ttsSvcSrc.includes("export const TTS_ENDPOINT = '/.netlify/functions/tts'")
+      && ffHookSrc.includes('playTts') && ffHookSrc.includes('stopTtsAudio'),
+    '音色目录含二次元声线；前端只打自有端点，失败可回退原生并随时停播')
+    assert(localServerSrc.includes("app.all(['/.netlify/functions/tts']")
+      && localServerSrc.includes('invokeTts('),
+    '本地 Express 复用同一个 invokeTts，生产与联调同一份代码')
+    assert(ffPageSrc.includes('data-testid="freetalk-tts-voice"')
+      && ffPageSrc.includes('data-testid="freetalk-tts-mute"')
+      && ffPageSrc.includes('data-testid="freetalk-voice-send"')
+      && ffPageSrc.includes('data-testid="freetalk-coach-tip"')
+      && ffPageSrc.includes('data-testid="freetalk-audio-bubble"'),
+    '自由对话页：音色选择 / 静音 / 语音直发 / 建议卡 / 语音气泡控件齐全')
+    assert(ffHookSrc.includes('speakWithVoice') && ffHookSrc.includes('ttsMuted')
+      && ffHookSrc.includes('onError: () =>'),
+    '自动朗读默认走服务端，服务端失败或静音时由同一 hook 兜底，不打断聊天')
+    assert(coachSrc.includes('normalizeAudioStats') && coachSrc.includes('friendlyTipFromStats')
+      && coachSrc.includes('不冒充发音评分') === false && coachSrc.includes('不出现分数'),
+    '练习目标与音频统计白名单化；鼓励式建议明确不出现分数')
+    const ffFnCode = stripComments(ffFnSrc)
+    assert(ffFnCode.includes('【隐藏练习目标 · 不展示给用户】')
+      && ffFnCode.indexOf('【防 OOC') > ffFnCode.indexOf('【隐藏练习目标')
+      && ffFnCode.includes('TIP_OPEN') && ffFnCode.includes('parsed.tip ? { tip: parsed.tip }'),
+    '隐藏 Prompt 插在防 OOC 之前；标记拆出的建议作为可选字段返回')
+    assert(ffSvcSrc.includes('coaching?: FreeTalkCoachingInput')
+      && ffSvcSrc.includes('...(input.coaching ? { coaching: input.coaching } : {})'),
+    '文字轮次请求形状不变；只有语音轮次才带 coaching 字段')
+
+    const TTS = await loadModule('netlify/functions/tts.ts', 'tts-endpoint')
+    TTS.resetTtsCache()
+    const fakeMp3 = Uint8Array.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    const probe = await TTS.invokeTts({ method: 'GET' })
+    const probeBody = JSON.parse(probe.body)
+    assert(probe.statusCode === 200 && probeBody.ok && probeBody.provider === 'edge-tts'
+      && probeBody.voices.some((v) => v.id === 'zh-CN-XiaoyiNeural')
+      && !JSON.stringify(probeBody).includes('sk-'),
+    '运行时 GET：能力探测列出白名单音色，零密钥、不计数')
+
+    let synthCalls = 0
+    const synth = async ({ text, voice, rate }) => {
+      synthCalls += 1
+      if (!text || voice !== 'zh-CN-XiaoyiNeural' || rate !== 20) throw new Error('参数没有正确透传')
+      return fakeMp3
+    }
+    const ttsHeaders = { 'x-nf-client-connection-ip': '203.0.113.71' }
+    const ttsBody = JSON.stringify({ text: 'Hello from the whale girl', voice: 'zh-CN-XiaoyiNeural', rate: 20 })
+    const first = await TTS.invokeTts({ method: 'POST', body: ttsBody, headers: ttsHeaders }, { synth })
+    const firstBody = JSON.parse(first.body)
+    const decoded = Buffer.from(firstBody.audio || '', 'base64')
+    assert(first.statusCode === 200 && firstBody.ok && firstBody.cached === false
+      && decoded[0] === 0x49 && decoded[1] === 0x44 && decoded[2] === 0x33 && synthCalls === 1,
+    '运行时 POST：调用 TTS 接口拿到真实音频字节，合成参数透传到 provider')
+    const second = await TTS.invokeTts({ method: 'POST', body: ttsBody, headers: ttsHeaders }, { synth })
+    assert(JSON.parse(second.body).cached === true && synthCalls === 1,
+    '运行时：同一句重播命中服务端 LRU 缓存，不重复打上游')
+    let badVoiceSeen = ''
+    const badVoice = await TTS.invokeTts({ method: 'POST',
+      body: JSON.stringify({ text: 'Another line', voice: 'evil-voice' }), headers: ttsHeaders },
+    { synth: async ({ voice }) => { badVoiceSeen = voice; return fakeMp3 } })
+    assert(badVoice.statusCode === 200 && badVoiceSeen === TTS.DEFAULT_TTS_VOICE,
+    '运行时：非白名单音色收敛到默认声线，绝不把任意字符串送到上游')
+
+    const fail = await TTS.invokeTts({ method: 'POST', body: JSON.stringify({ text: 'Fallback test' }),
+      headers: { 'x-nf-client-connection-ip': '203.0.113.72' } },
+    { synth: async () => { throw new Error('upstream down') } })
+    assert(fail.statusCode === 504 && JSON.parse(fail.body).fallback === true,
+    '运行时：上游失败返回 fallback:true，前端可自动退回浏览器朗读')
+    for (let i = 0; i < TTS.TTS_PER_MINUTE; i++) {
+      await TTS.invokeTts({ method: 'POST', body: JSON.stringify({ text: `limit ${i}` }),
+        headers: { 'x-nf-client-connection-ip': '203.0.113.99' } }, { synth: async () => fakeMp3 })
+    }
+    const limited = await TTS.invokeTts({ method: 'POST', body: JSON.stringify({ text: 'one more' }),
+      headers: { 'x-nf-client-connection-ip': '203.0.113.99' } }, { synth: async () => fakeMp3 })
+    const limitedBody = JSON.parse(limited.body)
+    assert(limited.statusCode === 429 && limitedBody.rateLimited === true
+      && limitedBody.scope === 'minute' && limited.headers['Retry-After'],
+    '运行时：TTS 独立分桶按分钟限流，429 带 scope 与 Retry-After')
+    TTS.resetTtsCache()
+
+    const TSvc = await loadModule('src/services/ttsAudio.ts', 'tts-service')
+    const savedFetchTts = globalThis.fetch
+    const ttsCalls = []
+    globalThis.fetch = async (url, init) => {
+      ttsCalls.push({ url: String(url), body: JSON.parse(init.body) })
+      return new Response(JSON.stringify({ ok: true, audio: Buffer.from(fakeMp3).toString('base64'), mime: 'audio/mpeg' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    const ttsPlay = await TSvc.synthesizeSpeech('Hi there', { voice: 'zh-CN-XiaoyiNeural' })
+    assert(ttsCalls.length === 1 && ttsCalls[0].url === TSvc.TTS_ENDPOINT
+      && ttsCalls[0].body.voice === 'zh-CN-XiaoyiNeural'
+      && ttsPlay.ok && ttsPlay.blob.size === fakeMp3.length && ttsPlay.voice === 'zh-CN-XiaoyiNeural',
+    '运行时：前端 TTS 只请求自有端点并携带白名单音色，base64 还原为可播放 Blob')
+    globalThis.fetch = savedFetchTts
+
+    const FT = await loadModule('netlify/functions/freetalk.ts', 'freetalk-coach')
+    const split = FT.extractCoachingTip('Sure, I went there. <<TIP>>说得很棒！下次把 -ed 说完整 🌱<<END>>')
+    assert(split.reply === 'Sure, I went there.' && split.tip.includes('说得很棒')
+      && FT.extractCoachingTip('plain reply').tip === '',
+    '运行时：有标记才拆建议；普通回复逐字节保持旧行为')
+    const withBlock = FT.buildFreetalkSystemPrompt(
+      { name: 'A', title: 'B', persona: 'C', look: 'D', toneWords: ['Well,'], sentenceRule: 'E',
+        avoidTone: 'F', cultureHook: 'G', theme: {}, accent: 'en-US', motion: 'bounce', voice: { rate: 1, pitch: 1 } },
+      'en-US', 'chat', '', '【隐藏练习目标 · 不展示给用户】test')
+    assert(withBlock.lastIndexOf('【防 OOC') > withBlock.indexOf('【隐藏练习目标'),
+    '运行时：隐藏目标块始终在防 OOC 之前，人设锁定仍是末条指令')
+    const COACH = await loadModule('src/lib/freetalkCoaching.ts', 'freetalk-coaching')
+    const stats = COACH.normalizeAudioStats({ speechRateWpm: 120, pauseCount: 2, longestPauseMs: 900, measured: true })
+    const tip = COACH.friendlyTipFromStats('past', stats, 'I went there yesterday')
+    assert(stats.measured && stats.speechRateWpm === 120 && tip.includes('过去式')
+      && !/(band|score|分数|评分)/i.test(tip),
+    '运行时：音频特征白名单化，本地兜底建议围绕目标且不出现评分词')
+
+    const savedKeyTts = process.env.LLM_API_KEY
+    const savedBaseTts = process.env.LLM_API_BASE
+    const savedFetchCoach = globalThis.fetch
+    process.env.LLM_API_KEY = 'smoke-tts-key'
+    process.env.LLM_API_BASE = 'http://127.0.0.1:59999/mock/v1'
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'Nice try! <<TIP>>这句很自然，下一步试试把 -ed 尾音送出来 🌱<<END>>' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const coached = await FT.invokeFreetalk({
+      method: 'POST',
+      body: {
+        character: 'elf', accent: 'en-US', messages: [{ role: 'user', content: 'I went there yesterday' }],
+        coaching: { goalId: 'past', stats, transcript: 'I went there yesterday' },
+      },
+      headers: { 'x-nf-client-connection-ip': '203.0.113.88' },
+    })
+    const coachedBody = JSON.parse(coached.body)
+    assert(coached.statusCode === 200 && coachedBody.reply === 'Nice try!'
+      && coachedBody.tip.includes('-ed') && !coachedBody.reply.includes('<<TIP>>'),
+    '运行时：带隐藏目标的 freetalk 请求同时拿到角色回复与鼓励式建议')
+    globalThis.fetch = savedFetchCoach
+    if (savedKeyTts === undefined) delete process.env.LLM_API_KEY
+    else process.env.LLM_API_KEY = savedKeyTts
+    if (savedBaseTts === undefined) delete process.env.LLM_API_BASE
+    else process.env.LLM_API_BASE = savedBaseTts
+
+    clickExact('学习', '回到学习首页')
+    await tick(200)
+    const ffEntryTts = document.querySelector('[data-testid="home-freetalk-entry"]')
+    assert(!!ffEntryTts, '运行时：首页大肥鱼入口仍在，未新增底部导航')
+    fire(ffEntryTts)
+    await tick(240)
+    assert(document.querySelectorAll('nav button').length === 7,
+      '运行时：语音升级后底部导航仍固定 7 项')
+    assert(!!document.querySelector('[data-testid="freetalk-tts-voice"]')
+      && !!document.querySelector('[data-testid="freetalk-tts-mute"]')
+      && !!document.querySelector('[data-testid="freetalk-voice-send"]')
+      && !!document.querySelector('[data-testid="freetalk-goal-pace"]'),
+    '运行时：鱼塘页出现声线、静音、语音直发与练习目标控件')
+    /* 语音直发端到端：录音 → 转写 → 音频统计 → 隐藏目标 → 回复 + 建议卡 */
+    {
+      const savedFetchDirect = globalThis.fetch
+      const savedFileReaderDirect = globalThis.FileReader
+      const savedCreateObjectURLDirect = globalThis.URL.createObjectURL
+      const savedAudioContextDirect = globalThis.window.AudioContext
+      const savedMediaRecorderDirect = globalThis.window.MediaRecorder
+      const savedMediaDevicesDirect = Object.getOwnPropertyDescriptor(globalThis.window.navigator, 'mediaDevices')
+      let asrDirectCalls = 0
+      let coachDirectCalls = 0
+      let coachBodyDirect = null
+      fire(document.querySelector('[data-testid="freetalk-goal-past"]'))
+      await tick(120)
+      const bubblesBeforeDirect = document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length
+
+      class DirectRecognition {
+        constructor() { this.lang = ''; this.continuous = false; this.interimResults = false }
+        start() { setTimeout(() => this.onend?.(), 10) }
+        stop() {}
+        abort() {}
+      }
+      class DirectAudioContext {
+        async decodeAudioData() {
+          const samples = new Float32Array(16000)
+          for (let i = 0; i < samples.length; i++) samples[i] = 0.25 * Math.sin(2 * Math.PI * 180 * i / 48000)
+          return { length: samples.length, sampleRate: 48000, numberOfChannels: 1,
+            getChannelData: () => samples }
+        }
+        async close() {}
+      }
+      class DirectMediaRecorder {
+        static isTypeSupported() { return true }
+        constructor() { this.state = 'inactive' }
+        start() {
+          this.state = 'recording'
+          setTimeout(() => this.ondataavailable?.({ data: new Blob(['direct-audio'], { type: 'audio/webm' }) }), 8)
+        }
+        stop() { this.state = 'inactive'; this.onstop?.() }
+      }
+      class DirectFileReader {
+        readAsDataURL(blob) {
+          blob.arrayBuffer().then((buf) => {
+            this.result = 'data:audio/wav;base64,' + Buffer.from(buf).toString('base64')
+            this.onload?.()
+          }).catch((err) => this.onerror?.(err))
+        }
+      }
+      globalThis.FileReader = DirectFileReader
+      globalThis.URL.createObjectURL = () => 'blob:direct-voice'
+      globalThis.window.AudioContext = DirectAudioContext
+      globalThis.window.MediaRecorder = DirectMediaRecorder
+      Object.defineProperty(globalThis.window.navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+      })
+      globalThis.fetch = async (url, init) => {
+        const u = String(url)
+        if (u.includes('/.netlify/functions/transcribe')) {
+          asrDirectCalls += 1
+          return new Response(JSON.stringify({ ok: true, text: 'I went there yesterday', durationMs: 1200 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.includes('/.netlify/functions/freetalk')) {
+          coachDirectCalls += 1
+          coachBodyDirect = JSON.parse(init.body)
+          return new Response(JSON.stringify({ ok: true, mode: 'live', reply: 'Nice try!',
+            tip: '这句很自然！下次把 -ed 尾音送出来 🌱' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (u.includes('/.netlify/functions/tts')) {
+          return new Response(JSON.stringify({ ok: false, fallback: true, error: 'smoke fallback' }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } })
+        }
+        return savedFetchDirect(url, init)
+      }
+      try {
+        globalThis.window.SpeechRecognition = DirectRecognition
+        fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
+        await tick(120)
+        assert(document.querySelector('[data-testid="freetalk-voice-send"]').getAttribute('aria-label').includes('停止并直接发送'),
+        '运行时：语音直发按钮进入录音态，提示再次点击即停止并发送')
+        fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
+        await tick(600)
+        assert(asrDirectCalls === 1 && coachDirectCalls === 1,
+        '运行时：录音停止后只转写一次，并自动发出一轮大肥鱼请求')
+        assert(coachBodyDirect?.coaching?.goalId === 'past'
+          && coachBodyDirect.coaching.stats.measured === true
+          && coachBodyDirect.coaching.transcript === 'I went there yesterday',
+        '运行时：请求携带练习目标、转写文字与真实音频节奏统计')
+        const afterDirect = document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length
+        assert(afterDirect === bubblesBeforeDirect + 2,
+        '运行时：语音直发自动产生用户气泡与 AI 气泡，无需再点发送')
+        const tipCard = document.querySelector('[data-testid="freetalk-coach-tip"]')
+        assert(!!tipCard && tipCard.textContent.includes('-ed'),
+        '运行时：AI 气泡下方出现鼓励式建议卡，内容与服务端 tip 一致')
+      } finally {
+        delete globalThis.window.SpeechRecognition
+        globalThis.fetch = savedFetchDirect
+        if (savedFileReaderDirect === undefined) delete globalThis.FileReader
+        else globalThis.FileReader = savedFileReaderDirect
+        if (savedCreateObjectURLDirect === undefined) delete globalThis.URL.createObjectURL
+        else globalThis.URL.createObjectURL = savedCreateObjectURLDirect
+        if (savedAudioContextDirect === undefined) delete globalThis.window.AudioContext
+        else globalThis.window.AudioContext = savedAudioContextDirect
+        if (savedMediaRecorderDirect === undefined) delete globalThis.window.MediaRecorder
+        else globalThis.window.MediaRecorder = savedMediaRecorderDirect
+        if (savedMediaDevicesDirect === undefined) delete globalThis.window.navigator.mediaDevices
+        else Object.defineProperty(globalThis.window.navigator, 'mediaDevices', savedMediaDevicesDirect)
+      }
+    }
+
+    const muteBtn = document.querySelector('[data-testid="freetalk-tts-mute"]')
+    fire(muteBtn)
+    await tick(120)
+    assert(document.querySelector('[data-testid="freetalk-tts-mute"]').getAttribute('aria-pressed') === 'true',
+    '运行时：静音开关即时生效并写入既有音色偏好键')
+    const prefRaw = JSON.parse(localStorage.getItem('lingua_voice_preferences'))
+    assert(prefRaw.global.ttsMuted === true && typeof prefRaw.global.ttsVoiceId === 'string',
+    '运行时：静音与声线存在第 31 键内，localStorage 键总数不变')
+  }
+
+  /* ============ 全项目健壮性巡检：资源清理 + 网络降级 + 数据备份 + 维护手册 ============ */
+  {
+    const cameraSrc = fs.readFileSync(path.join(root, 'src/hooks/useCameraCapture.ts'), 'utf8')
+    const dictationSrc = fs.readFileSync(path.join(root, 'src/hooks/useVoiceDictation.ts'), 'utf8')
+    const backupSrc = fs.readFileSync(path.join(root, 'src/lib/dataBackup.ts'), 'utf8')
+    const backupUiSrc = fs.readFileSync(path.join(root, 'src/components/DataBackupSettings.tsx'), 'utf8')
+    const settingsSrc = fs.readFileSync(path.join(root, 'src/pages/Settings.tsx'), 'utf8')
+    const maintenanceSrc = fs.readFileSync(path.join(root, 'MAINTENANCE.md'), 'utf8')
+
+    // 1) 摄像头 setTimeout 句柄清理：stop 与卸载都清、回调校验流未被替换
+    assert(cameraSrc.includes('bindTimerRef') && cameraSrc.includes('window.clearTimeout(bindTimerRef.current)')
+      && cameraSrc.includes('streamRef.current !== stream'),
+    '巡检：摄像头 srcObject 定时器有句柄，stop/卸载清理且回调校验流身份，杜绝幽灵绑定')
+    // 2) 语音听写异步窗口卸载：handle 就地 cancel + epoch 守卫
+    assert(dictationSrc.includes('handle.cancel()') && dictationSrc.includes('epoch !== epochRef.current) return'),
+    '巡检：getUserMedia 异步期间卸载会就地 cancel 录音器，麦克风不残留')
+
+    // 3) 备份覆盖 6 库 11 表 + 31 键，纯导出不写 localStorage
+    const BACKUP = await loadModule('src/lib/dataBackup.ts', 'databackup')
+    const refDbs = new Set(BACKUP.BACKUP_STORES.map((s) => s.db))
+    assert(BACKUP.BACKUP_STORES.length === 11 && refDbs.size === 6,
+    '巡检：备份清单覆盖 6 个 IndexedDB 库 11 张表')
+    const needStores = ['free_talk_memory', 'cet_exam_sets', 'cet_exam_progress', 'lexicon_entries', 'offline_pack_chunks', 'dict_packs', 'vision_cache']
+    assert(needStores.every((s) => BACKUP.BACKUP_STORES.some((r) => r.store === s)),
+    '巡检：鱼的记忆 / CET 真题与进度 / 离线词库 / 离线词典 / OCR 缓存均纳入导出')
+    assert(!backupSrc.includes('setItem') && !backupUiSrc.includes('setItem'),
+    '巡检：备份是纯只读导出，不写任何 localStorage 键')
+
+    // 4) 运行时：假 openDb 注入，验证收集器聚合 localStorage 与 IndexedDB、单表失败降级
+    const fakeLocal = { getItem: (k) => (k === 'lingua_settings' ? '{"difficulty":"B2"}' : null) }
+    const fakeDb = {
+      transaction() {
+        return {
+          objectStore(store) {
+            return {
+              getAll() {
+                const req = {}
+                if (store === 'cet_exam_progress') {
+                  // 失败表：谁设置 onerror 就立刻回调它
+                  Object.defineProperty(req, 'onerror', { set(fn) { setTimeout(() => fn(new Error('boom')), 0) } })
+                  Object.defineProperty(req, 'onsuccess', { set() {} })
+                } else {
+                  const rows = store === 'free_talk_memory' ? [{ characterId: 'whale', summary: 'hi' }] : []
+                  Object.defineProperty(req, 'onsuccess', { set(fn) { setTimeout(() => { req.result = rows; fn() }, 0) } })
+                  Object.defineProperty(req, 'onerror', { set() {} })
+                }
+                return req
+              },
+            }
+          },
+          set onerror(fn) {}, set onabort(fn) {},
+        }
+      },
+      close() {},
+    }
+    const fixedDate = new Date('2026-12-08T10:00:00.000Z')
+    const snap = await BACKUP.collectBackup(['lingua_settings', 'lingua_profile'], {
+      storage: fakeLocal,
+      openDb: async () => fakeDb,
+      now: () => fixedDate,
+    })
+    assert(snap.format === 'linguabuddy-backup' && snap.version === 1
+      && snap.localStorage.lingua_settings === '{"difficulty":"B2"}' && snap.localStorage.lingua_profile === null,
+    '运行时：备份聚合 31 键快照，未写过的键记为 null')
+    assert(snap.indexedDB['lingua_freetalk_store']?.free_talk_memory?.[0]?.characterId === 'whale',
+    '运行时：鱼的记忆表数据进入备份 JSON')
+    assert(Array.isArray(snap.warnings) && snap.counts['lingua_cet_exam_store/cet_exam_progress（真题进度）'] === 0,
+    '运行时：单表读取失败只记 warning 并置空，不阻断整体导出')
+    const json = BACKUP.serializeBackup(snap)
+    assert(JSON.parse(json).format === 'linguabuddy-backup' && BACKUP.backupFileName(fixedDate).includes('20261208'),
+    '运行时：备份 JSON 可序列化且文件名带日期戳')
+
+    // 5) 设置页接线与手册
+    assert(settingsSrc.includes('<DataBackupSettings') && backupUiSrc.includes('data-backup-export')
+      && settingsSrc.includes('lingua_voice_preferences'),
+    '巡检：设置页接入数据备份卡，键清单补齐第 31 键')
+    assert(maintenanceSrc.includes('Edge TTS') && maintenanceSrc.includes('DeepSeek')
+      && maintenanceSrc.includes('Supabase') && maintenanceSrc.includes('挂掉后的降级表现')
+      && maintenanceSrc.includes('不可回退的冻结契约'),
+    '巡检：维护手册列出外部服务、降级表现与冻结契约')
+
+    // 6) 全局网络降级护栏：主要网络服务都带 catch / 结构化失败
+    const netServices = ['queryAi', 'freetalk', 'ttsAudio', 'visionQuery', 'transcribeAudio', 'pronunciationJudge', 'cultureLatestService']
+    for (const svc of netServices) {
+      const s = fs.readFileSync(path.join(root, `src/services/${svc}.ts`), 'utf8')
+      assert(s.includes('catch'), `巡检：网络服务 ${svc} 具备 catch 错误处理`)
+    }
+  }
+
+
+  /* ============================================================
+   * 三十九、性能优化（代码分割 / 虚拟滚动 / Worker / PWA precache / 媒体内存）
+   * ============================================================ */
+  {
+    const appSrcP = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
+    const lazySrc = fs.readFileSync(path.join(root, 'src/lib/lazyPage.tsx'), 'utf8')
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8')
+    assert(/import\s*\{[^}]*\blazy\b/.test(lazySrc) && lazySrc.includes('Suspense')
+      && lazySrc.includes('preload') && lazySrc.includes('createLazyPage'),
+    '性能：createLazyPage 走 React.lazy + Suspense + 预取缓存，生产按页面分块')
+    assert(["import { Home } from './pages/Home'", "import { Dialogue } from './pages/Dialogue'",
+      "import { WordLabHome } from './pages/WordLabHome'"].every((x) => appSrcP.includes(x))
+      && appSrcP.includes("const Query = createLazyPage(() => import('./pages/Query')")
+      && appSrcP.includes("const CetExamLibrary = createLazyPage(() => import('./pages/CetExamLibrary')")
+      && (appSrcP.match(/createLazyPage\(/g) || []).length >= 18,
+    '性能：核心三页静态，Query / CET / 自由对话等 18+ 页面代码分割（底栏 7 项不变）')
+    assert(mainSrc.includes('__LINGUA_REMOUNT__') && mainSrc.includes('<AppProvider>'),
+    '性能：刷新走同 React 重新挂载，避免懒加载页多实例（React #321）')
+
+    /* 构建产物：主 chunk 显著小于冻结基线 1.70MB，且页面 chunk 独立存在 */
+    const assets = fs.readdirSync(assetDir)
+    const entryJs = fs.readFileSync(path.join(assetDir, jsFile), 'utf8').length
+    const chunkFiles = assets.filter((f) => /\.(js)$/.test(f) && /^(Query|CetExam|FreeTalk|Settings|Reader|WordSession|Library|CultureHub)-/.test(f))
+    assert(entryJs < 1_400_000 && chunkFiles.length >= 6
+      && assets.some((f) => /^packDecoder\.worker-.*\.js$/.test(f)),
+    `性能：主 chunk ${Math.round(entryJs / 1024)}KB < 基线 1663KB，页面独立 chunk ${chunkFiles.length} 个，解码 Worker 独立成块`)
+
+    /* 虚拟滚动：长列表不直接渲染上千节点 */
+    const vwSrc = fs.readFileSync(path.join(root, 'src/lib/useVirtualWindow.ts'), 'utf8')
+    const cetSrc = fs.readFileSync(path.join(root, 'src/pages/CetExamLibrary.tsx'), 'utf8')
+    const ftSrcP = fs.readFileSync(path.join(root, 'src/pages/FreeTalk.tsx'), 'utf8')
+    assert(vwSrc.includes('useVirtualWindow') && vwSrc.includes('useTailWindow')
+      && vwSrc.includes('requestAnimationFrame') && vwSrc.includes('ResizeObserver')
+      && vwSrc.includes('cancelAnimationFrame'),
+    '性能：虚拟窗口 hook 用 rAF 节流 + ResizeObserver + 卸载取消，零依赖')
+    assert(cetSrc.includes('useVirtualWindow(visibleSets') && cetSrc.includes('vw.padTop')
+      && cetSrc.includes('vw.visible.map') && ftSrcP.includes('useTailWindow(messages, 200)')
+      && ftSrcP.includes('visibleMessages.map'),
+    '性能：333+ 真题列表与长会话只渲染窗口内 DOM，聊天保留最近 200 条')
+
+    /* Worker：解压 + JSON.parse 移出主线程，钩子/主线程回退保留 */
+    const workerSrc = fs.readFileSync(path.join(root, 'src/workers/packDecoder.worker.ts'), 'utf8')
+    const clientSrc = fs.readFileSync(path.join(root, 'src/lib/packDecoderClient.ts'), 'utf8')
+    const offSvcP = fs.readFileSync(path.join(root, 'src/services/offlinePackService.ts'), 'utf8')
+    const cetSvcP = fs.readFileSync(path.join(root, 'src/services/cetExamPackService.ts'), 'utf8')
+    assert(workerSrc.includes('DecompressionStream') && workerSrc.includes('JSON.parse(line)')
+      && workerSrc.includes('postMessage') && clientSrc.includes('new Worker(')
+      && clientSrc.includes('setTimeout') && clientSrc.includes('workerAvailable'),
+    '性能：Worker 完成 gzip 解压 + 逐行 parse，客户端带超时/能力检测')
+    assert(offSvcP.includes('decodeEntries') && offSvcP.includes('decodePackInWorker')
+      && cetSvcP.includes('decodePack') && offSvcP.includes('BATCH_SIZE = 500'),
+    '性能：离线词库与 CET 包解压走 Worker，500 条/事务批量写库不锁死')
+
+    /* PWA precache：只缓存 App Shell，离线数据包不进清单 */
+    const swSrc = fs.readFileSync(path.join(root, 'dist', 'sw.js'), 'utf8')
+    assert(!/\.jsonl\.pkg|\.jsonl\.gz|offline-packs\/cet-exams|offline-packs\/ru\//.test(swSrc),
+    '性能：PWA precache 不含几十 MB 离线包（.pkg 与 CET/RU 数据包均不在清单）')
+
+    /* 内存/媒体：录音音轨、AudioContext、Audio URL 全部释放（上轮巡检基线回归） */
+    const speechP = fs.readFileSync(path.join(root, 'src/lib/speech.ts'), 'utf8')
+    const ttsP = fs.readFileSync(path.join(root, 'src/services/ttsAudio.ts'), 'utf8')
+    assert(speechP.includes('getTracks()') && speechP.includes('.stop()')
+      && speechP.includes('ctx.close()') && ttsP.includes('URL.revokeObjectURL'),
+    '性能：录音音轨 / AudioContext / TTS objectURL 全部释放，媒体无残留')
+
+    /* 冻结契约回归：31 键 / 7 底栏 / FROZEN 哈希 */
+    assert(Object.entries(FROZEN).every(([rel, hash]) => frozenHash(rel) === hash),
+    '性能改造不回退：7 个冻结文件逐字节未变')
+  }
+
   console.log('\n控制台错误数:', errors.length)
   if (errors.length) console.log(errors.slice(0, 3).join('\n'))
-  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·官方精选完整包下载界面已拔除（老词库仍按内置读取）·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留）/ 文化每日滚动视频（TED/YouTube 官方 RSS 只取元数据·GitHub Actions 每日 UTC16:00 同步并 commit 触发重建·最多 10 新恒定 20 条·失败不覆盖旧清单·官方 embed iframe + 无嵌入权限外链降级·零视频文件零加密直链）/ Query 双界面升级（视频 createMediaElementSource 抽音轨 ≤15MB/2min 静音播放进度·音视频四段 Markdown 含文化现象与特定表达解析·拍照解析全文翻译置顶四段·零依赖 MarkdownBlock 标题/列表/加粗·20s 深度解析骨架屏与超时兜底·Mock 同构降级）/ API Token 治理（4 轮滑动窗口·对话 700/解析 1000 输出上限·研讨按提问切片·查词两层本地优先·首轮不拦截且第 2 轮起短问候走本地 Mock·会话内 LRU 文本缓存·lite/flagship 模型分流·vision_cache 零改动）/ 大肥鱼长短期记忆（10 轮/3000 字触发·≤100 字第三人称摘要并入 system 且防 OOC 仍为末条·独立 free_talk_memory 表·后台静默压缩·失败即滑动窗口兜底不阻塞·设置页逐鱼清除记忆） 全部通过')
+  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·官方精选完整包下载界面已拔除（老词库仍按内置读取）·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留）/ 文化每日滚动视频（TED/YouTube 官方 RSS 只取元数据·GitHub Actions 每日 UTC16:00 同步并 commit 触发重建·最多 10 新恒定 20 条·失败不覆盖旧清单·官方 embed iframe + 无嵌入权限外链降级·零视频文件零加密直链）/ Query 双界面升级（视频 createMediaElementSource 抽音轨 ≤15MB/2min 静音播放进度·音视频四段 Markdown 含文化现象与特定表达解析·拍照解析全文翻译置顶四段·零依赖 MarkdownBlock 标题/列表/加粗·20s 深度解析骨架屏与超时兜底·Mock 同构降级）/ API Token 治理（4 轮滑动窗口·对话 700/解析 1000 输出上限·研讨按提问切片·查词两层本地优先·首轮不拦截且第 2 轮起短问候走本地 Mock·会话内 LRU 文本缓存·lite/flagship 模型分流·vision_cache 零改动）/ 大肥鱼长短期记忆（10 轮/3000 字触发·≤100 字第三人称摘要并入 system 且防 OOC 仍为末条·独立 free_talk_memory 表·后台静默压缩·失败即滑动窗口兜底不阻塞·设置页逐鱼清除记忆）/ 英俄词库体系对齐（同一词库中心双 Tab·同一包库组件按 lang 过滤·英语 7 库并集矩阵逐库零删改/同形内置优先/不串台·卸载幂等撤销·CET4 与 C1 包下载→学习闭环）/ 英语 S2.5 单屏化（英语自评入口推进独立 readaloud·英俄按语言分流互斥渲染·S2 无录音节点/S2.5 无释义节点·舞台视口高度约束+sticky 操作条·保留去拼写）/ 英语 S2.5 录音底层统一（真实模式复用俄语 startRecording(MediaRecorder)+服务端 ASR·10 秒上限只在服务层自动 stop·speech.ts 手动铁律零改动·中途停/录满/转写失败三路径全验证·仍不给分数） / CET 历年真题（双输入解析·真实 SQLite better-sqlite3 直读与列白名单·kaoyan 整卷排除·听力文字稿补题干·matching 段落生成选项·翻译题干取中文段落·白名单清洗零第三方解析·答案仅字母·gzip ≤2MB 双哈希独立清单·跨包不重复·独立 IndexedDB 三表·学习页与设置页双入口·逐题作答与 AI 讲解·底栏 7 项与 31 键不变）/ 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 大肥鱼语音升级（服务端 TTS 代理·音色白名单与静音·语音直发转写与节奏统计·隐藏目标 Prompt·鼓励式建议卡·31 键与 7 底栏不变）/ 全项目健壮性巡检（摄像头绑定定时器与听写异步窗口两处泄漏已修·七个网络服务 catch 全绿·数据备份覆盖 31 键加 6 库 11 表含鱼的记忆与 CET 真题·MAINTENANCE 维护手册）/ 全面性能优化（18+ 页面 React.lazy 代码分割主 chunk 降 43%·同 React 重挂载守冻结契约·虚拟滚动限长列表 DOM·gzip 解压与 JSON.parse 移入 Web Worker·500 条事务批写·PWA precache 零离线包·11 条性能断言） 全部通过')
 } catch (err) {
   console.error(err)
   console.log('\n控制台错误:', errors.slice(0, 5).join('\n'))

@@ -16,13 +16,15 @@ import type {
   PronunciationCompletion, PronunciationFlagsState, PronunciationResult,
 } from '../wordLabTypes'
 import { DEFAULT_PRONUNCIATION_FLAGS } from '../wordLabTypes'
+import { recordingSupported, startRecording } from '../lib/speech'
+import { transcribeAudioBlob } from './transcribeAudio'
 
 /* ---------------- 策略常量（纯数据，便于单测） ---------------- */
 
 export const READ_ALOUD_POLICY = {
   /** 少于 0.8 秒的录音提示「没听清，再试一次」，且不计入重试次数 */
   minRecordingMs: 800,
-  /** [手动模式·兼容保留] 原「录音最长 10 秒」上限，现不再自动停止；仅作历史语义占位 */
+  /** 录音最长 10 秒：SpeechRecognition 路径只作历史占位，MediaRecorder 路径由服务层真正到点 stop */
   maxRecordingMs: 10_000,
   /** 有效尝试最多 2 次；之后出现「暂时跳过」出口 */
   maxAttempts: 2,
@@ -552,6 +554,157 @@ export function startReadAloudAttempt(opts: ReadAloudAttemptOptions): ReadAloudA
       // 浏览器可能不触发 onend，兜底直接结算
       setTimeout(() => settleLive(), 120)
       settleLive()
+    },
+    cancel: () => { cancelled = true; finish({ kind: 'cancelled', message: '' }) },
+  }
+}
+
+/* ------------------------------------------------------------------
+ * [S2.5 · MediaRecorder 路径] 英语真实模式专用
+ * ------------------------------------------------------------------
+ * 与俄语共用 src/lib/speech.ts 的 startRecording()（MediaRecorder），
+ * 避免浏览器 SpeechRecognition 静音数秒强制 onend 导致「录不满」。
+ * 10 秒上限只在本服务层计时并调用 handle.stop()；speech.ts 的手动模式
+ * 铁律（无 maxMs 自动停止）一行不改，其它模块零影响。
+ * 转写走项目自有的 transcribeAudioBlob（服务端持密钥），结果仍只做
+ * 词级覆盖比对，不打分、不做音素判断，英语「不给分数」语义保持不变。
+ * ------------------------------------------------------------------ */
+export interface MediaReadAloudAttemptOptions {
+  sentence: string
+  /** 最长录音时长，默认 READ_ALOUD_POLICY.maxRecordingMs（10 秒） */
+  maxMs?: number
+  onLevel?: (level: number) => void
+  onStatus?: (status: 'listening' | 'recognizing') => void
+  /** 测试注入：默认 transcribeAudioBlob */
+  transcribe?: (blob: Blob) => Promise<
+    { ok: true; text: string } | { ok: false; failure: { reason: string } }
+  >
+  /** 测试注入：默认浏览器 MediaRecorder 路径 */
+  record?: typeof startRecording
+  /** 测试注入：默认环境检测 */
+  supported?: () => boolean
+  /** 测试注入：jsdom 无 mediaDevices 时跳过音量表，不影响真实路径 */
+  skipMeter?: boolean
+}
+
+export interface MediaReadAloudAttemptHandle {
+  result: Promise<ReadAloudOutcome>
+  /** 用户点「停止并评测」：立刻结束录音 */
+  stop: () => void
+  /** 组件卸载：丢弃结果 */
+  cancel: () => void
+}
+
+export function startMediaReadAloudAttempt(
+  opts: MediaReadAloudAttemptOptions,
+): MediaReadAloudAttemptHandle {
+  const maxMs = opts.maxMs ?? READ_ALOUD_POLICY.maxRecordingMs
+  const transcribe = opts.transcribe ?? transcribeAudioBlob
+  const record = opts.record ?? startRecording
+  const supported = opts.supported ?? recordingSupported
+  let settled = false
+  let cancelled = false
+  let pendingStop = false
+  let recorderHandle: ReturnType<typeof startRecording> extends Promise<infer H> ? H : never
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+  let levelTimer: ReturnType<typeof setInterval> | undefined
+  let meterStream: MediaStream | null = null
+  let meter: VolumeMeter | null = null
+  let resolveResult: (o: ReadAloudOutcome) => void = () => {}
+  const result = new Promise<ReadAloudOutcome>((resolve) => { resolveResult = resolve })
+
+  const cleanup = () => {
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer)
+    if (levelTimer !== undefined) clearInterval(levelTimer)
+    try { meter?.close() } catch { /* noop */ }
+    try { meterStream?.getTracks().forEach((t) => t.stop()) } catch { /* noop */ }
+  }
+
+  const finish = (outcome: ReadAloudOutcome) => {
+    if (settled) return
+    settled = true
+    cleanup()
+    resolveResult(outcome)
+  }
+
+  // 麦克风不可用时立即降级，绝不伪造识别结果
+  if (!supported()) {
+    finish({
+      kind: 'degrade', failure: 'unsupported',
+      message: '当前浏览器不支持本地录音，可以听标准音后自己跟读。',
+    })
+    return { result, stop: () => {}, cancel: () => {} }
+  }
+
+  void (async () => {
+    // 独立流只用于实时音量条；真正录音由 startRecording 内部再取一条流
+    try {
+      if (!opts.skipMeter) {
+        meterStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        meter = createVolumeMeter(meterStream)
+        if (meter) levelTimer = setInterval(() => opts.onLevel?.(meter?.sample() ?? 0), 90)
+      }
+    } catch {
+      finish({ kind: 'degrade', failure: 'denied', message: FAILURE_HINT.denied })
+      return
+    }
+
+    const startedAt = Date.now()
+    const rec = await record({
+      onDone: async ({ blob, durationMs }) => {
+        if (cancelled) { finish({ kind: 'cancelled', message: '' }); return }
+        if (durationMs < READ_ALOUD_POLICY.minRecordingMs) {
+          finish({ kind: 'tooShort', message: '没听清，再试一次（这次录音太短了）。' })
+          return
+        }
+        if (meter && meter.peak < READ_ALOUD_POLICY.silenceRms) {
+          finish({ kind: 'silent', message: FAILURE_HINT.silent })
+          return
+        }
+        opts.onStatus?.('recognizing')
+        try {
+          const out = await transcribe(blob)
+          if (!out.ok) {
+            finish({ kind: 'degrade', failure: 'empty', message: FAILURE_HINT.empty })
+            return
+          }
+          finish({
+            kind: 'result',
+            coverage: compareCoverage(opts.sentence, out.text, false),
+            durationMs: durationMs || Date.now() - startedAt,
+            mock: false,
+          })
+        } catch {
+          finish({ kind: 'degrade', failure: 'empty', message: FAILURE_HINT.empty })
+        }
+      },
+      onError: (message) => {
+        finish({ kind: 'degrade', failure: 'denied', message: message || FAILURE_HINT.denied })
+      },
+    })
+    if (!rec) {
+      finish({ kind: 'degrade', failure: 'denied', message: FAILURE_HINT.denied })
+      return
+    }
+    recorderHandle = rec as typeof recorderHandle
+    // 录音器就绪前用户可能已经点了停止，补一次即时停止，避免空等到 10 秒
+    if (pendingStop) {
+      try { recorderHandle?.stop() } catch { /* noop */ }
+      pendingStop = false
+    }
+    opts.onStatus?.('listening')
+    // 10 秒到点自动结束：只调 stop()，由用户可见的 onDone 走同一条结算路径
+    deadlineTimer = setTimeout(() => {
+      try { recorderHandle?.stop() } catch { /* noop */ }
+    }, maxMs)
+  })()
+
+  return {
+    result,
+    stop: () => {
+      if (settled) return
+      if (!recorderHandle) { pendingStop = true; return }
+      try { recorderHandle.stop() } catch { /* noop */ }
     },
     cancel: () => { cancelled = true; finish({ kind: 'cancelled', message: '' }) },
   }

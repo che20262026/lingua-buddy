@@ -1,0 +1,64 @@
+{
+  "generatedAt": "2026-12-07T05:09:43.124Z",
+  "totalPapersInDb": 168,
+  "keptPapers": 122,
+  "excludedKaoyanPapers": 46,
+  "totalQuestionsInDb": 8341,
+  "keptQuestions": 6089,
+  "materialsInDb": 1206,
+  "keptMaterials": 680,
+  "skippedColumns": {
+    "papers": [
+      "has_listening",
+      "has_cloze",
+      "has_matching",
+      "has_reading1",
+      "has_reading2",
+      "has_writing",
+      "has_translation",
+      "import_version",
+      "created_at",
+      "shared_sources_json"
+    ],
+    "questions": [
+      "section_order",
+      "q_index",
+      "answer_source",
+      "analysis_json",
+      "analysis_text",
+      "source_file",
+      "source_page",
+      "status",
+      "flags_json",
+      "import_version",
+      "manual_locked"
+    ],
+    "materials": [
+      "translation_json",
+      "analysis_text",
+      "source_file",
+      "source_page",
+      "status",
+      "manual_locked"
+    ]
+  },
+  "cleaned": {
+    "records": 333,
+    "questions": 5967,
+    "answered": 5845,
+    "noAnswer": 122,
+    "droppedWriting": 122,
+    "droppedNoStem": 0,
+    "droppedNoOptions": 0,
+    "droppedBadPaperKey": 0,
+    "removedFields": {},
+    "correctionsApplied": 0
+  },
+  "sampleIds": [
+    "cet4-2020-07-1-listening",
+    "cet4-2020-07-1-reading",
+    "cet4-2020-07-1-translation",
+    "cet4-2020-09-1-listening",
+    "cet4-2020-09-1-reading"
+  ]
+}

@@ -34,6 +34,7 @@ import { CHINA_TRACK_DEFAULTS } from '../chinaTrackTypes'
 import { DEFAULT_VOICE_PREFERENCES } from '../voiceTypes'
 /** [新增] CEFR 等级层第 30 键的默认值 */
 import { DEFAULT_LEVEL_PREFERENCE } from '../levelTypes'
+import { DEFAULT_FREE_TALK_GOAL } from './freetalkCoaching'
 
 /** [修改点] 原 8 个键名与语义不变，追加文学 4 键 + 文化 4 键 + 注册表 1 键 + 词场 6 键 + S2.5 的 1 键 */
 export const KEYS = {
@@ -131,6 +132,9 @@ export const DEFAULT_SETTINGS: PersistedData['settings'] = {
   wordLanguage: 'en',
   /** [多语言 v2] 新安装自带迁移标记；旧存档缺字段时由 loadData 强制重置一次 */
   languageResetV2: true,
+  /** [大肥鱼友好建议] 默认练习语速适中；旧存档浅合并自动补缺 */
+  freetalkGoal: DEFAULT_FREE_TALK_GOAL,
+  freetalkGoalCustom: '',
 }
 
 export const DEFAULT_PROFILE: PersistedData['profile'] = {

@@ -112,6 +112,10 @@ export interface FreeTalkMessage {
   role: 'user' | 'ai'
   text: string
   at?: number
+  /** 这一轮是否由语音输入发起（决定要不要展示建议卡） */
+  voice?: boolean
+  /** 大肥鱼给的鼓励式小建议，只挂在这一条 AI 气泡下方 */
+  tip?: string
 }
 
 /** 「结束并总结」返回的人设化反馈 */

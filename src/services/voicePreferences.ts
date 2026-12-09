@@ -9,6 +9,7 @@
  */
 
 import type { PersistedData, Settings } from '../types'
+import { DEFAULT_TTS_VOICE, isTtsVoiceId } from '../lib/ttsCatalog'
 import {
   DEFAULT_VOICE_PREFERENCES, PITCH_MAX, PITCH_MIN, RATE_MAX, RATE_MIN,
   accentOf, autoAssignVoices, characterVoiceKey, resolveVoiceURI,
@@ -59,6 +60,9 @@ export function normalizeVoicePreferences(
     voiceURI: typeof rawGlobal.voiceURI === 'string' ? rawGlobal.voiceURI : '',
     rate: clampRate(rawGlobal.rate, settings ? clampRate(settings.rate, 1) : 1),
     pitch: clampPitch(rawGlobal.pitch, 1),
+    /* 第 31 键内新增字段：只补缺、不覆盖用户已有选择；非法音色收敛到默认 */
+    ttsVoiceId: isTtsVoiceId(rawGlobal.ttsVoiceId) ? rawGlobal.ttsVoiceId : DEFAULT_TTS_VOICE,
+    ttsMuted: typeof rawGlobal.ttsMuted === 'boolean' ? rawGlobal.ttsMuted : false,
   }
 
   const perCharacter: Record<string, CharacterVoiceBinding> = {}

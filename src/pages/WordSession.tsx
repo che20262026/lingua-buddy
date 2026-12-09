@@ -24,7 +24,8 @@ import { todayKey } from '../lib/storage'
  * 设计约束：
  * - S1 必须提交猜测，全程没有「跳过」和「返回上一步」按钮
  * - S2 配图先无英文标注，点开后联动显示 imageAlt 与例句、释义
- * - [S2.5 新增] S2 后半段挂 WordReadAloud：跟读完整例句 → 完成后才出现「去拼写」
+ * - [S2.5 分步] S2 只做验证，自评后进入独立 S2.5：跟读完整例句 → 完成后才出现「去拼写」；
+ *   英语与俄语共用同一 readaloud 步骤，按词条语言分流组件，步骤之间互斥渲染
  * - S3 打字逐字母比对 / Canvas 手写自评；错词记易错本并强制重拼
  * - S3 书写阶段隐藏目标词：词形 / 音标 / 例句 / 搭配 / 配图文字全部遮蔽，只见释义与发音
  * - 草稿实时写入 lingua_word_session_draft，刷新可续学
@@ -234,8 +235,16 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
     commit({ ...record }, 'spell')
   }
 
-  /** [多语言·俄语专项] S2 精简验证页 → 独立 S2.5 跟读评分页。英语词条不走此路径。 */
-  const goToReadAloud = () => {
+  /**
+   * S2 精简验证页 → 独立 S2.5 跟读页。
+   * 俄语由「下一步：跟读练习」无参调用；英语由「还不熟 / 我认识」带上自评调用。
+   * 两条入口共用同一 commit，五步状态机与其它提交路径一行不动。
+   */
+  const goToReadAloud = (known?: boolean) => {
+    if (typeof known === 'boolean') {
+      commit({ ...record, verifiedKnown: known }, 'readaloud')
+      return
+    }
     commit({ ...record }, 'readaloud')
   }
 
@@ -501,7 +510,7 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
 
   return (
     <>
-    <div className="wl-stage animate-in">
+    <div className={`wl-stage animate-in ${draft.step === 'readaloud' ? 'wl-stage-readaloud' : ''}`}>
       {/* 进度条：没有返回上一步按钮 —— 融入渐层的轻量毛玻璃条 */}
       <div className="wl-glass mx-auto max-w-[600px] rounded-2xl p-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -539,6 +548,18 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
           )}
           <p className="mt-3 text-[10px] leading-relaxed text-muted">
             书写时已隐藏词形、音标、例句与搭配；只靠释义、配图和发音回忆，写完才判分。
+          </p>
+        </div>
+      ) : draft.step === 'readaloud' ? (
+        /* [S2.5 单屏化] 录音步骤把词卡压缩成顶部小条：词形与音标保留，
+           大字号与朗读/发音练习按钮让位给麦克风主体，用户不必滑动。 */
+        <div className="mx-auto mt-2 max-w-[600px] text-center">
+          <p className="en-text text-lg font-black leading-tight text-ink">
+            {entry.word}
+            {challengerFor(entry.word) && <span className="ml-2 align-middle text-[10px] font-bold text-coral-600">易错词</span>}
+          </p>
+          <p className="mt-0.5 text-[10px] font-medium tracking-wide text-muted">
+            {entry.phonetic} · {entry.pos} · CEFR {entry.cefr}
           </p>
         </div>
       ) : (
@@ -658,38 +679,38 @@ function SessionBody({ draft }: { draft: WordSessionDraft }) {
           )}
           {/* [多语言·俄语专项] S2 只做验证：底部唯一出口是进入独立跟读评分页 */}
           {isRuStep ? (
-            <button type="button" onClick={goToReadAloud} data-testid="ru-go-readaloud"
+            <button type="button" onClick={() => goToReadAloud()} data-testid="ru-go-readaloud"
               className="btn-primary mt-4 w-full !py-3.5 !text-sm">
               下一步：跟读练习<Icon name="right" size={16} />
             </button>
           ) : (
             <>
-              {/* [S2.5 修改点] 自评按钮只记录「熟不熟」，不再直接跳 S3；跟读完成后由下方组件放行 */}
+              {/* [S2.5 分步] 自评按钮同时记录「熟不熟」并进入独立跟读页；
+                  不再把录音组件平铺在本卡下方，避免移动端上下滑动。 */}
               <div className="mt-4 flex gap-2 border-t border-white/70 pt-4">
-                <button type="button" onClick={() => setRecord((r) => ({ ...r, verifiedKnown: false }))}
+                <button type="button" onClick={() => goToReadAloud(false)}
                   className={`${record.verifiedKnown === false ? 'btn-primary' : 'btn-ghost'} min-h-[48px] flex-1 !py-2 !text-xs`}>还不熟</button>
-                <button type="button" onClick={() => setRecord((r) => ({ ...r, verifiedKnown: true }))}
+                <button type="button" onClick={() => goToReadAloud(true)}
                   className={`${record.verifiedKnown === true ? 'btn-primary' : 'btn-ghost'} min-h-[48px] flex-1 !py-2 !text-xs`}>我认识</button>
               </div>
               <p className="mt-2 text-[10px] leading-relaxed text-muted">
-                先标记一下熟不熟，再往下跟读这句；跟读完成后会出现「去拼写」。
+                标记熟不熟后进入跟读；跟读完成后会出现「去拼写」。
               </p>
             </>
           )}
         </div>
       )}
 
-      {/* [多语言·俄语专项] 独立 S2.5：跟读 + 前端录音评分页；英语词条仍用下方同屏 WordReadAloud */}
-      {draft.step === 'readaloud' && entry && (
+      {/* 独立 S2.5：一次只渲染当前语言的跟读页，步骤之间互斥，不再同屏堆叠释义卡 + 录音卡。
+          俄语用前端 PCM 评分的 PronunciationStep；英语用原有的 WordReadAloud，
+          两者都在录音完成后走同一个 handleReadAloudDone → S3，状态机零改动。 */}
+      {draft.step === 'readaloud' && entry && (isRuStep ? (
         <PronunciationStep key={`ra-${wordKey}`} entry={entry} settings={data.settings}
           sentence={pickReadAloudSentence(entry)} onContinue={handleReadAloudDone} />
-      )}
-
-      {/* [S2.5 新增] 英语跟读区域留在 S2 页面下方，图—句—音同屏连贯；俄语已拆到独立步骤 */}
-      {draft.step === 'verify' && !isRuStep && (
+      ) : (
         <WordReadAloud key={wordKey} entry={entry} sentence={pickReadAloudSentence(entry)}
           settings={data.settings} onContinue={handleReadAloudDone} />
-      )}
+      ))}
 
       {/* S3 拼写：打字逐字母比对 / Canvas 手写自评 */}
       {draft.step === 'spell' && (

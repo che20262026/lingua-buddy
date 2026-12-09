@@ -15,8 +15,13 @@ export interface PackManifestItem {
   sha256: string
   /** gzip 原文的 SHA-256；服务器自动解压时用它校验未压缩字节（旧 manifest 可能没有） */
   rawSha256?: string
-  /** 包类型：缺省 = CEFR 全量切片；legacy = 旧界面词库的策展包（四级核心 / 雅思 5.5…） */
-  kind?: 'cefr' | 'legacy'
+  /** 包类型：缺省 = CEFR 全量切片；legacy = 旧界面词库的策展包（四级核心 / 雅思 5.5…）；openrussian = 独立清单的 OpenRussian 词典词包 */
+  kind?: 'cefr' | 'legacy' | 'openrussian'
+  /** [OpenRussian] 数据许可与来源，仅用于 UI 署名展示，不参与下载校验 */
+  license?: string
+  licenseUrl?: string
+  source?: string
+  attribution?: string
   /** 展示名（legacy 包自带，如「四级核心」）；CEFR 包缺省时 UI 从 level 推导 */
   title?: string
   /** UI 分组：CEFR / CET / IELTS / ТРКИ */
@@ -93,6 +98,8 @@ export interface LexiconEntry {
   freq: number
   tags: string[]
   synonyms?: string[]
+  /** [OpenRussian] 变位形式：54 个格位槽 → 带重音词形数组，供 S3 拼写与离线查词使用 */
+  forms?: Record<string, string[]>
   tip?: string
   media?: { id: string; hasIllustration: boolean }
   source: string

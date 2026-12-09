@@ -67,6 +67,9 @@ export type View =
   | 'freeTalk'
   /** [新增] 查询 Query：音视频翻译 / OCR 解析 / 离线词典三合一，归入「学习」，不占底栏 */
   | 'query'
+  /** [新增] CET 历年真题：包管理 + 逐题演练，归入「学习」，不占底栏 */
+  | 'cetExamLibrary'
+  | 'cetExamSession'
 
 export interface Keyword {
   word: string
@@ -401,6 +404,10 @@ export interface Settings {
    * 标记存在后用户再主动切 ru 不会被覆盖。不新增 localStorage 键。
    */
   languageResetV2?: boolean
+  /** [大肥鱼友好建议] 练习目标 id；复用设置键，不新增 localStorage 键 */
+  freetalkGoal?: string
+  /** 自定义练习目标（≤40 字） */
+  freetalkGoalCustom?: string
 }
 
 /** [修改点] 追加 4 个文学键 + 4 个文化键对应的字段；原有 8 个字段类型与语义完全不变 */

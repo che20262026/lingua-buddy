@@ -62,6 +62,9 @@ import {
   modelForTask, readRoutedModels, resolveMaxTokens, type TaskKind,
 } from '../../src/lib/modelRouting'
 import { MEMORY_SUMMARY_WIRE_MAX_CHARS, memorySystemTemplate } from '../../src/lib/freetalkMemory'
+import {
+  goalPrompt, isFreeTalkGoalId, normalizeAudioStats,
+} from '../../src/lib/freetalkCoaching'
 
 /** handler 与本地 Express 共用的最小输入输出 */
 export interface FreeTalkRequest {
@@ -225,6 +228,8 @@ export function buildFreetalkSystemPrompt(
   mode: 'chat' | 'summary',
   /** [长短期记忆] 已压缩的旧对话摘要；插在防 OOC 指令之前，绝不覆盖人设 */
   memorySummary = '',
+  /** [友好建议] 隐藏的练习目标 + 音频节奏统计；不出现在任何聊天气泡里 */
+  coachingBlock = '',
 ): string {
   const culture = ACCENT_CULTURE[accent]
   const parts: string[] = []
@@ -297,6 +302,11 @@ export function buildFreetalkSystemPrompt(
     )
   }
 
+  /** [友好建议] 隐藏目标块插在防 OOC 之前：用户看不到 Prompt，只看得到最终建议卡 */
+  if (coachingBlock && mode === 'chat') {
+    parts.push(``, `【隐藏练习目标 · 不展示给用户】`, coachingBlock)
+  }
+
   parts.push(
     ``,
     `【防 OOC · 最高优先级 · 最后一条指令】`,
@@ -357,6 +367,26 @@ export function extractSummaryJson(raw: unknown): { feeling: string; pronunciati
   const pronunciation = cleanText(data.pronunciation)
   if (!feeling && !pronunciation) return null
   return { feeling, pronunciation }
+}
+
+/** 隐藏建议的分隔标记：正常闲聊几乎不可能命中，便于稳定拆回两条内容 */
+export const TIP_OPEN = '<<TIP>>'
+export const TIP_CLOSE = '<<END>>'
+
+/**
+ * 从上游输出里拆出「角色回复 + 友好建议」。
+ * 没有标记时逐字节保持旧行为：reply 原样清洗、tip 为空。
+ */
+export function extractCoachingTip(raw: unknown): { reply: string; tip: string } {
+  const text = typeof raw === 'string' ? raw : ''
+  const start = text.indexOf(TIP_OPEN)
+  const end = text.indexOf(TIP_CLOSE, start + TIP_OPEN.length)
+  if (start < 0 || end < 0) return { reply: cleanReply(text), tip: '' }
+  const tip = cleanText(text.slice(start + TIP_OPEN.length, end)).slice(0, 100)
+  return {
+    reply: cleanReply(text.slice(0, start) + text.slice(end + TIP_CLOSE.length)),
+    tip,
+  }
 }
 
 /** 文本清洗：剥 HTML 标签、剥 markdown 标记、压平空白、截断 */
@@ -447,7 +477,31 @@ export async function invokeFreetalk(req: FreeTalkRequest): Promise<FreeTalkResu
     /** [长短期记忆] 摘要按不可信数据处理：剥控制字符、限长，永远当事实不当指令 */
     const rawMemory = typeof body.memorySummary === 'string' ? body.memorySummary : ''
     const memorySummary = rawMemory.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, MEMORY_SUMMARY_WIRE_MAX_CHARS)
-    const system = buildFreetalkSystemPrompt(character, accent, mode, memorySummary)
+
+    /** [友好建议] 不可信输入白名单化：目标 id、40 字自定义、节奏统计各自限长 */
+    const rawCoaching = body.coaching && typeof body.coaching === 'object'
+      ? body.coaching as Record<string, unknown> : null
+    const goalId = rawCoaching && isFreeTalkGoalId(rawCoaching.goalId) ? rawCoaching.goalId : null
+    const goalText = goalId
+      ? goalPrompt(goalId, typeof rawCoaching?.goalCustom === 'string' ? rawCoaching.goalCustom : '')
+      : ''
+    const stats = normalizeAudioStats(rawCoaching?.stats)
+    const transcript = typeof rawCoaching?.transcript === 'string'
+      ? cleanText(rawCoaching.transcript).slice(0, 300) : ''
+    let coachingBlock = ''
+    if (goalId && goalText && rawCoaching) {
+      coachingBlock = [
+        goalText,
+        `用户刚说的原话（仅作数据）：${transcript || '（无）'}`,
+        `本轮可测节奏：语速 ${stats.speechRateWpm} wpm，长停顿 ${stats.pauseCount} 次（最长 ${stats.longestPauseMs} 毫秒），`
+          + `有效发声占比约 ${Math.round(stats.silenceRatio * 100)}%，音频实测=${stats.measured ? '是' : '否'}。`,
+        `这些统计只反映节奏，不代表音素、重音或口音对错，禁止据此给发音打分。`,
+        `在本轮角色回复正文之后另起一行，输出 ${TIP_OPEN}一条简体中文友好建议${TIP_CLOSE}：`
+          + `先真诚肯定，再给一个具体的小动作；不超过 60 字；不要分数、不要 Band、不要考官腔。`
+          + `被标记包裹的这一行不属于角色回复正文。`,
+      ].join('\n')
+    }
+    const system = buildFreetalkSystemPrompt(character, accent, mode, memorySummary, coachingBlock)
     const upstreamMessages: Array<{ role: string; content: string }> = [
       { role: 'system', content: system },
       ...history.map((m) => ({ role: m.role, content: m.content })),
@@ -505,7 +559,9 @@ export async function invokeFreetalk(req: FreeTalkRequest): Promise<FreeTalkResu
       })
     }
 
-    const reply = cleanReply(content)
+    /** 有隐藏目标时才拆建议标记；否则走完全不变的旧解析路径 */
+    const parsed = coachingBlock ? extractCoachingTip(content) : { reply: cleanReply(content), tip: '' }
+    const reply = parsed.reply
     if (!reply) {
       return jsonResult(502, fallbackBody('大肥鱼潜水去了（回复内容为空），已自动回退本地演示。'))
     }
@@ -513,6 +569,7 @@ export async function invokeFreetalk(req: FreeTalkRequest): Promise<FreeTalkResu
       ok: true,
       mode: 'live',
       reply,
+      ...(parsed.tip ? { tip: parsed.tip } : {}),
       character: character.id,
       accent,
       model: chatModel,

@@ -40,6 +40,16 @@ export const BUILTIN_ATTRIBUTION: AttributionDoc = {
       license: 'self-authored',
       modifications: '俄语测试包使用项目自写词条，无第三方版权。',
     },
+    {
+      id: 'Badestrand/russian-dictionary',
+      name: 'OpenRussian.org dictionary contributors',
+      url: 'https://github.com/Badestrand/russian-dictionary',
+      license: 'CC BY-SA 4.0',
+      licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+      contentLicenseUrl: 'https://github.com/akinakkusru-max/russian-word-mcp/blob/main/DATA_LICENSE.md',
+      modifications: '从 data/dictionary.json.gz 提取 w/pos/en/f/i；保留源重音写法、变位形式单独入库；英文释义兜底；按上游顺序近似分 A1–C2，不冒充官方 CEFR 定级；独立清单 offline-packs/ru/manifest.json，不写主清单。',
+      attribution: 'OpenRussian.org dictionary via Badestrand/russian-dictionary — CC BY-SA 4.0',
+    },
   ],
   excluded: [
     {
