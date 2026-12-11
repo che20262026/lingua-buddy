@@ -29,7 +29,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  buildRecords, planSlices, DEFAULT_OUT, MAX_PACK_BYTES,
+  buildRecords, planSlices, prepareAudioUnits, DEFAULT_OUT, MAX_PACK_BYTES,
   normalizeAnswer,
 } from './parse-cet-exams.js'
 
@@ -55,7 +55,7 @@ export const FORBIDDEN_COLUMNS = [
 export function parseArgs(argv) {
   const out = {
     db: '', out: DEFAULT_OUT, limit: 0, dryRun: false, inspect: false,
-    maxBytes: MAX_PACK_BYTES, correctionsDir: '',
+    maxBytes: MAX_PACK_BYTES, correctionsDir: '', audioRoot: '',
   }
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
@@ -64,6 +64,7 @@ export function parseArgs(argv) {
     else if (a === '--limit') out.limit = Math.max(0, Number(argv[++i]) || 0)
     else if (a === '--max-bytes') out.maxBytes = Math.max(1024, Number(argv[++i]) || MAX_PACK_BYTES)
     else if (a === '--corrections') out.correctionsDir = argv[++i] || ''
+    else if (a === '--audio-root') out.audioRoot = argv[++i] || ''
     else if (a === '--dry-run') out.dryRun = true
     else if (a === '--inspect') out.inspect = true
     else if (a === '--help' || a === '-h') out.help = true
@@ -307,7 +308,7 @@ async function loadCorrections(dir) {
 export async function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('用法: node scripts/parse-cet-sqlite.js --db <cet6.db> [--inspect] [--out <dir>] [--limit N] [--dry-run] [--max-bytes N] [--corrections <dir>]')
+    console.log('用法: node scripts/parse-cet-sqlite.js --db <cet6.db> [--inspect] [--out <dir>] [--limit N] [--dry-run] [--max-bytes N] [--corrections <dir>] [--audio-root <resources目录>]')
     return
   }
   if (!opts.db) throw new Error('需要 --db <path/to/cet6.db>')
@@ -337,12 +338,13 @@ export async function main() {
     const { records, stats } = buildRecords(source, { limit: opts.limit })
     if (!records.length) throw new Error('清洗后没有任何可用题目')
     const slices = planSlices(records, opts.maxBytes)
+    const audio = await prepareAudioUnits({ slices, source, audioRoot: opts.audioRoot, out: opts.out })
 
     const generatedAt = new Date().toISOString()
     const packages = []
     const writeMap = new Map()
     const used = new Map()
-    for (const slice of slices) {
+    for (const [sliceIndex, slice] of slices.entries()) {
       const base = `${slice.examType.toLowerCase()}-${slice.years[0]}-${slice.years[1]}`
       const n = used.get(base) || 0
       used.set(base, n + 1)
@@ -356,6 +358,7 @@ export async function main() {
         file: `${id}.jsonl.pkg`, bytes: slice.gz.length, rawBytes: rawBuf.length,
         sha256: sha256(slice.gz), rawSha256: sha256(rawBuf),
         title: `${slice.examType} ${slice.years[0]}–${slice.years[1]} 历年真题`,
+        audioUnits: audio.unitsByPackage[sliceIndex] ?? [],
       })
     }
     const manifest = {
@@ -376,9 +379,11 @@ export async function main() {
         droppedNoOptions: stats.droppedNoOptions,
         droppedBadPaperKey: stats.droppedBadPaperKey,
         removedFields: stats.removedFields,
+        ...audio.stats,
       },
       packages,
     }
+    if (audio.warnings.length) console.log(`[cet-sqlite] 音频收集告警：${audio.warnings.slice(0, 5).join(' / ')}`)
     const attribution = {
       generatedAt,
       scope: '仅客观题题干原文、选项、答案字母，以及答题所需原文材料（passage/paragraphs/word_bank/英文听力文字稿）',
@@ -389,7 +394,9 @@ export async function main() {
       ],
       aiAnalysis: '解析与参考译文由本应用服务端 AI 生成，题库内第三方解析一字未进包',
       source: `local SQLite: ${opts.db}`,
-      audioNote: '听力音频未随包分发（单文件约 12MB）；题干与选项完整，文字稿随题呈现，可离线作答',
+      audioNote: opts.audioRoot
+        ? '听力音频按 audioId 存为 audio/<audioId>.m4a 独立静态资源，不混入 JSONL；按套按需下载后离线可听'
+        : '未指定 --audio-root，听力音频未随包分发；题干与选项完整，文字稿随题呈现，可离线作答',
     }
     const auditReport = {
       generatedAt,
@@ -427,6 +434,7 @@ export async function main() {
     await writeFile(path.join(opts.out, 'audit.json'), JSON.stringify(auditReport, null, 2) + '\n')
     console.log(`[cet-sqlite] 生成 ${packages.length} 个包 / ${records.length} 条记录 / ${stats.questions} 题 → ${opts.out}`)
     console.log(`[cet-sqlite] 审计：keptPapers=${audit.keptPapers} excludedKaoyan=${audit.excludedKaoyanPapers} noAnswer=${stats.noAnswer}`)
+    if (opts.audioRoot) console.log(`[cet-sqlite] 音频：${audio.stats.audioUnits} 个单元 / ${(audio.stats.audioBytes / 1048576).toFixed(1)}MB / 缺失 ${audio.stats.audioMissing}`)
   } finally {
     db.close()
   }

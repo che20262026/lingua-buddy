@@ -3,10 +3,11 @@
  * ------------------------------------------------------------------
  * 覆盖范围（健壮性巡检补齐）：
  *   · localStorage 31 键：main storage.ts 的 KEYS 全量，逐键原样保存字符串；
- *   · IndexedDB 6 库的所有表：
+ *   · IndexedDB 6 库的 12 张表：
  *       lingua_buddy_store     library_books / culture_media（大文本）
  *       lingua_freetalk_store  free_talk_memory（鱼的记忆）
  *       lingua_cet_exam_store  cet_exam_sets / cet_exam_packs / cet_exam_progress（真题）
+ *                              cet_audio_blobs（听力音频，skipContent：仅列清单不导出二进制）
  *       lingua_offline_store   offline_packs / lexicon_entries / offline_pack_chunks（离线词库包）
  *       lingua_query_store     dict_packs（离线词典）
  *       lingua_vision_store    vision_cache（OCR 缓存）
@@ -31,6 +32,8 @@ export interface BackupStoreRef {
   store: string
   /** 人类可读标签，写进清单 */
   label: string
+  /** 二进制大对象：列入清单但不导出内容，避免备份 JSON 膨胀到数百 MB */
+  skipContent?: boolean
 }
 
 /**
@@ -41,9 +44,10 @@ export const BACKUP_STORES: readonly BackupStoreRef[] = [
   { db: 'lingua_buddy_store', version: 1, store: 'library_books', label: '书籍全文' },
   { db: 'lingua_buddy_store', version: 1, store: 'culture_media', label: '文化长文' },
   { db: 'lingua_freetalk_store', version: 1, store: 'free_talk_memory', label: '鱼的记忆' },
-  { db: 'lingua_cet_exam_store', version: 1, store: 'cet_exam_sets', label: '真题题目' },
-  { db: 'lingua_cet_exam_store', version: 1, store: 'cet_exam_packs', label: '真题包索引' },
-  { db: 'lingua_cet_exam_store', version: 1, store: 'cet_exam_progress', label: '真题进度' },
+  { db: 'lingua_cet_exam_store', version: 2, store: 'cet_exam_sets', label: '真题题目' },
+  { db: 'lingua_cet_exam_store', version: 2, store: 'cet_exam_packs', label: '真题包索引' },
+  { db: 'lingua_cet_exam_store', version: 2, store: 'cet_exam_progress', label: '真题进度' },
+  { db: 'lingua_cet_exam_store', version: 2, store: 'cet_audio_blobs', label: '真题听力音频', skipContent: true },
   { db: 'lingua_offline_store', version: 1, store: 'offline_packs', label: '离线包索引' },
   { db: 'lingua_offline_store', version: 1, store: 'lexicon_entries', label: '离线词条' },
   { db: 'lingua_offline_store', version: 1, store: 'offline_pack_chunks', label: '离线包分块' },
@@ -66,6 +70,8 @@ export interface BackupPayload {
   indexedDB: Record<string, Record<string, unknown[]>>
   /** 读取过程中降级的库（不阻断整体导出） */
   warnings: string[]
+  /** 列入清单但因体积/二进制特性不导出内容的表 */
+  skipped: string[]
   /** 各表记录数统计，便于用户核对 */
   counts: Record<string, number>
 }
@@ -132,11 +138,19 @@ export async function collectBackup(
   const indexed: Record<string, Record<string, unknown[]>> = {}
   const counts: Record<string, number> = {}
   const warnings: string[] = []
+  const skipped: string[] = []
   /** 同一 db 只 open 一次，复用连接读完所有表后关闭 */
   const dbCache = new Map<string, IDBDatabase>()
 
   for (const ref of BACKUP_STORES) {
     const label = `${ref.db}/${ref.store}（${ref.label}）`
+    if (ref.skipContent) {
+      if (!indexed[ref.db]) indexed[ref.db] = {}
+      indexed[ref.db][ref.store] = []
+      counts[label] = 0
+      skipped.push(`${label}：二进制音频体积较大，可在真题页重新下载`)
+      continue
+    }
     try {
       let db = dbCache.get(ref.db)
       if (!db) {
@@ -168,6 +182,7 @@ export async function collectBackup(
     localStorage: local,
     indexedDB: indexed,
     warnings,
+    skipped,
     counts,
   }
 }

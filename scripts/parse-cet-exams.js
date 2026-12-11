@@ -41,12 +41,13 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 const cleanText = (v) => typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim() : ''
 
 export function parseArgs(argv) {
-  const out = { db: '', inputs: [], out: DEFAULT_OUT, limit: 0, dryRun: false, fixture: false, maxBytes: MAX_PACK_BYTES }
+  const out = { db: '', inputs: [], out: DEFAULT_OUT, limit: 0, dryRun: false, fixture: false, maxBytes: MAX_PACK_BYTES, audioRoot: '' }
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     if (a === '--db') out.db = argv[++i] || ''
     else if (a === '--input') { const v = argv[++i]; if (v) out.inputs.push(v) }
     else if (a === '--out') out.out = argv[++i] || DEFAULT_OUT
+    else if (a === '--audio-root') out.audioRoot = argv[++i] || ''
     else if (a === '--limit') out.limit = Math.max(0, Number(argv[++i]) || 0)
     else if (a === '--dry-run') out.dryRun = true
     else if (a === '--fixture') out.fixture = true
@@ -55,6 +56,22 @@ export function parseArgs(argv) {
     else throw new Error(`未知参数: ${a}`)
   }
   return out
+}
+
+/**
+ * 听力音频唯一键：必须从 audio_path 原文推导，绝不能从被剥掉 cet4- 前缀的
+ * paper_key 推导——真实题库里 CET4/CET6 存在同年月同套号的裸 key，曾导致
+ * CET4 卷拿到 CET6 的 audioUrl（串音）。同一路径共用同一 id，天然去重。
+ * 例：cet4/2020-09/第1套/听力/听力音频.m4a → cet4_2020_09_s1
+ */
+export function deriveAudioId(examType, audioPath) {
+  const raw = cleanText(audioPath).replace(/\\/g, '/')
+  const m = /^(?:(cet4|cet6)\/)?(\d{4})-(\d{2})\/第(\d+)套\//i.exec(raw)
+  if (!m) return ''
+  const type = (m[1] || cleanText(examType)).toLowerCase() === 'cet4' ? 'cet4' : 'cet6'
+  const setNo = Number(m[4])
+  if (!setNo) return ''
+  return `${type}_${m[2]}_${m[3]}_s${setNo}`
 }
 
 /** section → part；writing 与未知题型直接返回 null（非客观题不收） */
@@ -178,6 +195,7 @@ export function sanitizeQuestion(raw, ctx, stats) {
     if (fixed) answer = fixed
   }
   const qNo = Number(raw.q_no ?? raw.qNo ?? 0) || 0
+  const audioId = part === 'listening' ? cleanText(ctx.audioId) : ''
   const out = {
     qNo,
     question,
@@ -185,11 +203,12 @@ export function sanitizeQuestion(raw, ctx, stats) {
     answer,
     materialId: `${paperKey}:${cleanText(raw.section)}:${cleanText(raw.group_key) || 'primary'}`,
   }
+  if (audioId && /^[a-z0-9]{4}_\d{4}_\d{2}_s\d+$/.test(audioId)) out.audioId = audioId
   if (part === 'translation') out.requiresAi = true
   if (!answer) stats.noAnswer += 1
   for (const key of FORBIDDEN_KEYS) if (key in raw) stats.removedFields[key] = (stats.removedFields[key] || 0) + 1
   stats.questions += 1
-  return { examType, ...meta, part, question: out, uid: fixKey }
+  return { examType, ...meta, part, question: out, uid: fixKey, audioId: out.audioId || '' }
 }
 
 /** 把 questions + materials 聚合成「一套卷一个 part」的 JSONL 记录 */
@@ -199,6 +218,15 @@ export function buildRecords(source, opts = {}) {
     droppedNoStem: 0, droppedNoOptions: 0, removedFields: {},
   }
   const paperMap = new Map((source.papers || []).map((p) => [cleanText(p.paper_key), p]))
+  /** audio_path 原文 → audioId；用原始 paper_key（含 cet4-）查，避免跨类型串音 */
+  const audioIdByPaperKey = new Map()
+  for (const p of source.papers || []) {
+    const pk = cleanText(p.paper_key)
+    const path = cleanText(p.audio_path)
+    if (!pk || !path) continue
+    const id = deriveAudioId(examTypeOf(p.exam_type, pk), path)
+    if (id) audioIdByPaperKey.set(pk, id)
+  }
   const materialMap = new Map()
   for (const m of source.materials || []) {
     const parsed = sanitizeMaterial(m)
@@ -211,6 +239,7 @@ export function buildRecords(source, opts = {}) {
       paperKey,
       examType: paperMap.get(paperKey)?.exam_type ?? 'cet6',
       corrections: source.corrections || {},
+      audioId: audioIdByPaperKey.get(paperKey) || '',
     }
     const item = sanitizeQuestion(q, ctx, stats)
     if (!item) continue
@@ -219,6 +248,7 @@ export function buildRecords(source, opts = {}) {
       grouped.set(id, {
         id, examType: item.examType, year: item.year, month: item.month,
         setNo: item.setNo, part: item.part, materials: [], questions: [], audioUrl: '',
+        audioId: item.audioId || '',
       })
     }
     grouped.get(id).questions.push(item.question)
@@ -274,6 +304,75 @@ export function planSlices(records, maxBytes = MAX_PACK_BYTES) {
     flush()
   }
   return slices
+}
+
+/**
+ * 把 JSONL 引用的听力音频复制成扁平 ASCII 名的独立静态资源。
+ * 音频已压缩，绝不 gzip、绝不塞进 .jsonl.pkg；每个包只列自己引用的 audioUnit。
+ * 没有 --audio-root 时整段跳过，旧行为逐字节不变。
+ */
+export async function prepareAudioUnits({ slices, source, audioRoot, out }) {
+  const empty = {
+    unitsByPackage: [], stats: { audioUnits: 0, audioBytes: 0, audioMissing: 0 }, warnings: [],
+  }
+  if (!audioRoot) return empty
+  const byId = new Map()
+  for (const p of source.papers || []) {
+    const key = cleanText(p.paper_key)
+    const rel = cleanText(p.audio_path)
+    if (!key || !rel) continue
+    const id = deriveAudioId(examTypeOf(p.exam_type, key), rel)
+    if (id && !byId.has(id)) byId.set(id, rel)
+  }
+  if (!byId.size) return empty
+
+  const audioDir = path.join(out, 'audio')
+  await mkdir(audioDir, { recursive: true })
+  const rootResolved = path.resolve(audioRoot)
+  const units = new Map()
+  const warnings = []
+  let audioBytes = 0
+  let audioMissing = 0
+  for (const [id, rel] of byId) {
+    const src = path.resolve(rootResolved, rel)
+    if (!src.startsWith(rootResolved + path.sep)) {
+      audioMissing += 1
+      warnings.push(`${id}: 音频路径越界`)
+      continue
+    }
+    try {
+      const buf = await readFile(src)
+      const ext = /\.mp3$/i.test(rel) ? '.mp3' : '.m4a'
+      const mimeType = ext === '.mp3' ? 'audio/mpeg' : 'audio/mp4'
+      const file = `audio/${id}${ext}`
+      const dest = path.join(out, file)
+      const digest = sha256(buf)
+      let upToDate = false
+      try {
+        const prev = await readFile(dest)
+        upToDate = prev.length === buf.length && sha256(prev) === digest
+      } catch { /* 首次生成 */ }
+      if (!upToDate) await writeFile(dest, buf)
+      units.set(id, { audioId: id, file, mimeType, bytes: buf.length, sha256: digest })
+      audioBytes += buf.length
+    } catch (err) {
+      audioMissing += 1
+      warnings.push(`${id}: ${err instanceof Error ? err.message : '读取失败'}`)
+    }
+  }
+  const unitsByPackage = slices.map((slice) => {
+    const ids = new Set()
+    for (const r of slice.records) {
+      if (r.audioId && units.has(r.audioId)) ids.add(r.audioId)
+      for (const q of r.questions) if (q.audioId && units.has(q.audioId)) ids.add(q.audioId)
+    }
+    return [...ids].sort().map((id) => units.get(id))
+  })
+  return {
+    unitsByPackage,
+    stats: { audioUnits: units.size, audioBytes, audioMissing },
+    warnings,
+  }
 }
 
 async function collectFromDb(dbPath) {
@@ -401,11 +500,12 @@ export async function main() {
   const { records, stats } = buildRecords(source, { limit: opts.limit })
   if (!records.length) throw new Error('清洗后没有任何可用题目')
   const slices = planSlices(records, opts.maxBytes)
+  const audio = await prepareAudioUnits({ slices, source, audioRoot: opts.audioRoot, out: opts.out })
   const generatedAt = new Date().toISOString()
   const packages = []
   const writeMap = new Map()
   const used = new Map()
-  for (const slice of slices) {
+  for (const [sliceIndex, slice] of slices.entries()) {
     const base = `${slice.examType.toLowerCase()}-${slice.years[0]}-${slice.years[1]}`
     const n = used.get(base) || 0
     used.set(base, n + 1)
@@ -419,6 +519,7 @@ export async function main() {
       file: `${id}.jsonl.pkg`, bytes: slice.gz.length, rawBytes: raw.length,
       sha256: sha256(slice.gz), rawSha256: sha256(raw),
       title: `${slice.examType} ${slice.years[0]}–${slice.years[1]} 历年真题`,
+      audioUnits: audio.unitsByPackage[sliceIndex] ?? [],
       synthetic: opts.fixture || undefined,
     })
   }
@@ -436,15 +537,20 @@ export async function main() {
       droppedNoOptions: stats.droppedNoOptions,
       droppedBadPaperKey: stats.droppedBadPaperKey,
       removedFields: stats.removedFields,
+      ...audio.stats,
     },
     packages,
   }
+  if (audio.warnings.length) console.log(`[cet] 音频收集告警：${audio.warnings.slice(0, 5).join(' / ')}`)
   const attribution = {
     generatedAt,
     scope: '仅客观题题干原文、选项、答案字母，以及答题所需原文材料（passage/paragraphs/word_bank/transcript）',
     excluded: ['第三方参考答案', '第三方解析', '答案依据与证据链接', '写作范文', '中文译文'],
     aiAnalysis: '解析与参考译文由本应用服务端 AI 生成，题库内第三方解析未进包',
     source: opts.fixture ? 'synthetic fixture（仅供自测，不得发布）' : (opts.db ? `local SQLite: ${opts.db}` : 'local JSON export'),
+    audio: opts.audioRoot
+      ? '听力音频按 audioId 存为 audio/<audioId>.m4a 独立静态资源，未混入 JSONL；每包只列本包引用的单元'
+      : '未指定 --audio-root，本次未分发听力音频',
   }
 
   if (opts.dryRun) {

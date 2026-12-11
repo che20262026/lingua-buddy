@@ -70,6 +70,7 @@ export function DataBackupSettings({ notify }: DataBackupSettingsProps) {
             <Icon name="info" size={13} />
             <span>包含 {Object.values(KEYS).length} 项本地记录与 {dbNames.length} 个数据库（{BACKUP_STORES.length} 张表）：鱼的记忆、CET 真题记录与进度、离线词库包、离线词典、OCR 缓存、书籍与文化长文。</span>
           </p>
+          <p>听力音频已列入清单但不导出二进制内容，换设备后可在真题页按需重新下载。</p>
           {summary ? (
             <p className="rounded-lg bg-mint-50 px-2 py-1.5 text-mint-700" data-testid="data-backup-summary">{summary}</p>
           ) : null}

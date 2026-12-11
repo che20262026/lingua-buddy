@@ -6872,10 +6872,12 @@ window.__mountLab = (el, entry) => {
     assert((ffDictateSrc.match(/recordingRef\.current = null/g) || []).length >= 3
       && (ffDictateSrc.match(/listeningRef\.current = null/g) || []).length >= 2,
     '每轮结束 / 失败都清空 handle：不会让下次点击误入「停止上一轮」分支而毫无反应')
-    assert(ffPageSrc.includes('data-testid="freetalk-mic"') && ffPageSrc.includes('dictation.toggle')
+    assert(!ffPageSrc.includes('data-testid="freetalk-mic"')
+      && (ffPageSrc.match(/data-testid="freetalk-voice-send"/g) || []).length === 1
+      && ffPageSrc.includes('dictation.toggle')
       && ffPageSrc.includes('dictation.listening') && ffPageSrc.includes('dictation.recording')
       && ffPageSrc.includes('sending || summarizing || dictation.listening || dictation.recording'),
-      '输入台有麦克风按钮；听写/录音中禁用发送，杜绝半句话发出去')
+      '输入台只有一个录音按钮（语音直发）；旧「仅转文字」麦克风已删除；听写/录音中禁用发送')
     assert(ffPageSrc.includes('freetalk-dictation-interim') && ffPageSrc.includes('aria-live="polite"')
       && ffPageSrc.includes('dictation.interim') && ffPageSrc.includes('录音中')
       && ffPageSrc.includes('读完点麦克风停止')
@@ -6997,10 +6999,11 @@ window.__mountLab = (el, entry) => {
     const diagSrc = fs.readFileSync(path.join(root, 'src/components/VoiceDiagnostics.tsx'), 'utf8')
     const dialogueSrc = fs.readFileSync(path.join(root, 'src/pages/Dialogue.tsx'), 'utf8')
 
-    assert(ffPageSrc.includes('录音中，请读完点击麦克风停止')
-      && ffPageSrc.includes('ff-mic-live') && ffPageSrc.includes('aria-label={dictation.recording || dictation.listening')
+    assert(ffPageSrc.includes('录音中，请读完点击语音直发按钮停止并发送')
+      && ffPageSrc.includes('ff-mic-live') && ffPageSrc.includes('aria-label={dictation.listening || dictation.recording')
+      && ffPageSrc.includes('min-w-[52px]')
       && ffCssSrc.includes('@keyframes ff-mic-pulse'),
-    '手动模式·鱼塘：麦克风两态（开始/停止）+ 录音中波形脉冲动画， aria-label 明确')
+    '鱼塘单录音按钮：两态（开始/停止并发送）+ 录音中波形脉冲动画 + ≥52px 热区， aria-label 明确')
     assert(dialogueSrc.includes('录音中，请读完点击麦克风停止')
       && dialogueSrc.includes('pulse-ring relative !border-coral-500'),
     '手动模式·主对话页：录音中按钮变红 + 脉冲动画，提示读完点停止')
@@ -7428,10 +7431,12 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
       assert(!!gbAccent && gbAccent.getAttribute('aria-pressed') === 'true',
         '切换到工作大肥鱼后，口音自动跟到默认英音 en-GB')
 
-      /* [语音输入] 完整链路：点麦克风 → 假识别器出字 → 文字进输入框但不自动发送 */
-      const micBtn = document.querySelector('[data-testid="freetalk-mic"]')
+      /* [语音直发] 完整链路：点唯一录音按钮 → 假识别器出字 → 停止后转写并自动发送 */
+      const micBtn = document.querySelector('[data-testid="freetalk-voice-send"]')
       assert(!!micBtn && (micBtn.getAttribute('aria-label')?.includes('录音') || micBtn.getAttribute('aria-label')?.includes('停止')),
-        '手动模式：输入台麦克风按钮明确标注「开始/停止录音」（无障碍标签齐全）')
+        '单录音按钮：输入台「语音直发」明确标注「录音/停止发送」（无障碍标签齐全）')
+      assert(!document.querySelector('[data-testid="freetalk-mic"]'),
+        '旧「仅语音转文字」麦克风按钮已彻底删除，输入台不再有两个录音入口')
       class FishRecognition {
         constructor() {
           this.lang = ''; this.continuous = false; this.interimResults = false; this.maxAlternatives = 1
@@ -7453,28 +7458,27 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
       const bubblesBeforeDictate = document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length
       globalThis.window.SpeechRecognition = FishRecognition
       /* 切工作大肥鱼触发过重渲染，重新查询按钮，避免 fire 到过期 DOM 节点 */
-      fire(document.querySelector('[data-testid="freetalk-mic"]'))
+      fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
       await tick(25)
       assert(!!document.querySelector('[data-testid="freetalk-dictation-interim"]'),
         '听写中出现实时字幕条（aria-live 播报）')
       await tick(160)
       const beforeStopInput = document.querySelector('[data-testid="freetalk-input"]')
       assert(!beforeStopInput.value.includes('fancy some tea'),
-        '手动模式：识别到文字但用户没点停止，不写入输入框')
-      /* 模拟用户点「停止」：此时文字才进输入框 */
-      fire(document.querySelector('[data-testid="freetalk-mic"]'))
-      await tick(120)
-      const afterDictate = document.querySelector('[data-testid="freetalk-input"]')
-      assert(afterDictate.value.includes('fancy some tea'),
-        '手动模式：用户点停止后识别文字才追加进输入框')
-      assert(!!document.querySelector('[data-testid="freetalk-dictation-note"]')
-        && bodyText().includes('已转成文字'),
-      '听写完成给出「已转成文字，确认后发送」的核对提示')
-      assert(document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length === bubblesBeforeDictate,
-        '识别文字只进输入框、不自动发送（消息气泡数未增加）')
+        '单按钮直发：识别到文字但用户没点停止，不写入输入框')
+      /* 模拟用户点「停止」：转写文字自动发送，产生用户 + AI 两个气泡 */
+      fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
+      await tick(900)
+      assert(bodyText().includes('fancy some tea'),
+        '直发：用户点停止后识别文字作为用户气泡发出')
+      assert(document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length >= bubblesBeforeDictate + 1,
+        '直发：点停止自动产生用户气泡，无需再点发送按钮（AI 气泡由端到端用例覆盖）')
       assert(FishRecognition.lastLang === 'en-GB',
         '识别器口音跟随当前口音档位（工作大肥鱼 en-GB，不是默认 en-US）')
       delete globalThis.window.SpeechRecognition
+      /* 重置会话：清掉本段直发产生的消息，保证后续「还没聊天」断言成立 */
+      fire(document.querySelector('[data-testid="freetalk-reset"]'))
+      await tick(120)
 
       /* [Android 降级] 识别器静默 onend 无结果 → 本地录音 → WAV → 内置 ASR → 文字进输入框 */
       {
@@ -7551,26 +7555,22 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
         try {
           globalThis.window.SpeechRecognition = SilentRecognition
           const bubblesBeforeFallback = document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length
-          const textBeforeFallback = document.querySelector('[data-testid="freetalk-input"]').value
-          fire(document.querySelector('[data-testid="freetalk-mic"]'))
+          fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
           await tick(160)
           assert(bodyText().includes('录音中')
-            && document.querySelector('[data-testid="freetalk-mic"]')?.getAttribute('aria-label') === '录音中，点击停止并提交',
-          '运行时：识别服务静默失败后自动切本地录音，麦克风变成「录音中·点击停止并提交」')
+            && document.querySelector('[data-testid="freetalk-voice-send"]')?.getAttribute('aria-label') === '录音中，点击停止并直接发送',
+          '运行时：识别服务静默失败后自动切本地录音，单按钮变成「录音中·点击停止并直接发送」')
           assert(FakeMediaRecorder.instances.length === 1 && FakeMediaRecorder.instances[0].state === 'recording',
           '运行时：降级真的启动了 MediaRecorder，而不是只改了一句提示文案')
 
-          fire(document.querySelector('[data-testid="freetalk-mic"]'))
-          await tick(300)
-          const afterFallback = document.querySelector('[data-testid="freetalk-input"]')
-          assert(afterFallback.value.includes(textBeforeFallback)
-            && afterFallback.value.includes('fancy some tea from asr'),
-          '运行时：录音经 WAV + 内置 ASR 转成文字并追加进输入框，原有文字不丢')
+          fire(document.querySelector('[data-testid="freetalk-voice-send"]'))
+          await tick(450)
+          assert(bodyText().includes('fancy some tea from asr'),
+          '运行时：录音经 WAV + 内置 ASR 转成文字并作为用户气泡发出')
           assert(asrCalls === 1 && FakeAudioContext.closed === true,
           '运行时：只提交一次转写请求，且解码用的 AudioContext 用完即关')
-          assert(bodyText().includes('已从录音转成文字')
-            && document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length === bubblesBeforeFallback,
-          '运行时：转写完成给出核对提示，且文字不自动发送')
+          assert(document.querySelectorAll('[data-testid="freetalk-page"] .animate-in').length >= bubblesBeforeFallback + 1,
+        '运行时：ASR 降级链路录完即直发，自动产生用户气泡（无需点发送）')
         } finally {
           delete globalThis.window.SpeechRecognition
           globalThis.fetch = savedFetchFb
@@ -7586,6 +7586,9 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
           else delete globalThis.window.navigator.mediaDevices
         }
       }
+      /* 重置：清掉 ASR 降级段直发产生的消息，保证后续「还没聊天」断言成立 */
+      fire(document.querySelector('[data-testid="freetalk-reset"]'))
+      await tick(120)
 
       /* 上游不可用（jsdom 里 fetch 打不通）→ 本地演示大肥鱼顶上 + 友好错误卡 */
       const finishBtn = document.querySelector('[data-testid="freetalk-finish"]')
@@ -7663,19 +7666,19 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
       assert(!!summaryBox && bodyText().includes('聊天感受') && bodyText().includes('发音建议'),
         '「结束并总结」产出 { feeling, pronunciation } 两段人设化反馈')
 
-      /* 运行时：微信内置浏览器点麦克风 → 明确弹窗，而不是「点了没反应」 */
+      /* 运行时：微信内置浏览器点唯一录音按钮 → 明确弹窗，而不是「点了没反应」 */
       const wxUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) MicroMessenger/8.0'
       const savedUA2 = navTargets.map((n) => Object.getOwnPropertyDescriptor(n, 'userAgent'))
       setUA(wxUA)
       try {
-        const micEl = document.querySelector('[data-testid="freetalk-mic"]')
+        const micEl = document.querySelector('[data-testid="freetalk-voice-send"]')
         fire(micEl)
         await tick(80)
         const dialog = document.querySelector('[data-testid="voice-support-dialog"]')
         const msg = document.querySelector('[data-testid="voice-notice-message"]')
         assert(!!dialog && dialog.getAttribute('role') === 'alertdialog'
           && !!msg && msg.textContent.includes('当前浏览器不支持语音，请使用文字输入'),
-        `运行时：不支持的浏览器点麦克风弹出 alertdialog（dialog=${!!dialog}, msg=${msg?.textContent?.slice(0, 60) || '无'}）`)
+        `运行时：不支持的浏览器点录音按钮弹出 alertdialog（dialog=${!!dialog}, msg=${msg?.textContent?.slice(0, 60) || '无'}）`)
         fire(document.querySelector('[data-testid="voice-notice-ok"]'))
         await tick(40)
         assert(!document.querySelector('[data-testid="voice-support-dialog"]'),
@@ -8625,7 +8628,8 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '二级词库中心：双 Tab（内置词库 / 在线扩展），legacy 完整包模块已拔除，非 nav')
   assert(wordPackLibSrc.includes('data-testid="wordpack-library"')
     && wordPackLibSrc.includes('listPackCatalog()')
-    && wordPackLibSrc.includes("(p.kind || 'cefr') !== 'cefr'")
+    && wordPackLibSrc.includes("kind === 'legacy'") && wordPackLibSrc.includes("kind !== 'openrussian'")
+    && wordPackLibSrc.includes("kind !== 'cefr'")
     && !wordPackLibSrc.includes('官方精选 · 完整包')
     && !wordPackLibSrc.includes("filter === 'legacy'")
     && wordPackLibSrc.includes('shardsMerged')
@@ -8634,7 +8638,12 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && wordPackLibSrc.includes('data-testid={`wordpack-progress-${p.id}`}')
     && wordPackLibSrc.includes('data-testid={`wordpack-study-${p.id}`}')
     && wordPackLibSrc.includes('startPackSession(app, p)'),
-  '包库组件：纯 CEFR 整级包（legacy 分支已删）+ manifest 动态渲染 + 下载/进度/开始学习三态')
+  '包库组件：CEFR 整级包 + 俄语 OpenRussian 大包（legacy 分支已删）+ manifest 动态渲染 + 三态')
+  assert(wordPackLibSrc.includes('LEGACY_RU_PACK_IDS')
+    && wordPackLibSrc.includes('data-testid="wordpack-legacy-notice"')
+    && wordPackLibSrc.includes('旧版俄语小词包')
+    && wordPackLibSrc.includes("p.kind === 'openrussian' ? `俄语 ${p.level} · OpenRussian 全量`"),
+  '俄语旧包升级：检测 ru-a1/ru-a2 旧小包提示删除换大包，新大包标题带 OpenRussian 全量')
   // 英俄一致：两套语言共用同一词库中心与包库组件，语言仅是过滤参数，无语言分叉
   assert((deckPickerSrc.match(/<WordPackLibrary lang=/g) || []).length === 1
     && deckPickerSrc.includes("<WordPackLibrary lang={showRussian ? 'ru' : 'en'} />")
@@ -9251,8 +9260,10 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   const cleanCetScript = stripComments(cetScript)
   assert(cleanCetScript.includes("--db <path>") && cleanCetScript.includes("--input <dir>")
     && cleanCetScript.includes("--fixture") && cleanCetScript.includes("--dry-run")
-    && cleanCetScript.includes("gzipSync") && cleanCetScript.includes("node:sqlite"),
-  'CET 解析脚本：SQLite / JSON 双输入 + fixture + dry-run + gzip 打包')
+    && cleanCetScript.includes("gzipSync") && cleanCetScript.includes("node:sqlite")
+    && cleanCetScript.includes("--audio-root") && cleanCetScript.includes('deriveAudioId')
+    && cleanCetScript.includes('prepareAudioUnits') && cleanCetScript.includes('audioUnits'),
+  'CET 解析脚本：双输入 + fixture + gzip 打包 + audio-root 音频打包')
 
   const cet = await import(pathToFileURL(path.join(root, 'scripts', 'parse-cet-exams.js')).href)
   assert(cet.normalizeAnswer('therefore', [{ key: 'B', text: 'therefore' }]) === 'B'
@@ -9260,6 +9271,12 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && cet.normalizeAnswer('D', [{ key: 'A', text: 'x' }]) === ''
     && cet.normalizeAnswer('第三方参考答案', [{ key: 'A', text: 'x' }]) === '',
   '答案清洗：字母直接保留 / 单词映射字母 / 越界字母与非字母一律置空')
+  const idC4 = cet.deriveAudioId('cet4', 'cet4/2020-09/第1套/听力/听力音频.m4a')
+  const idC6 = cet.deriveAudioId('cet6', '2020-09/第1套/听力/听力音频.m4a')
+  assert(idC4 === 'cet4_2020_09_s1' && idC6 === 'cet6_2020_09_s1' && idC4 !== idC6
+    && cet.deriveAudioId('cet4', 'cet4/2020-09/第2套/听力/听力音频.m4a') === 'cet4_2020_09_s2'
+    && cet.deriveAudioId('cet4', 'audio/x.mp3') === '',
+  'audioId 从 audio_path 原文推导：含 cet4 前缀、跨考试不串音、无法解析返回空')
   assert(cet.mapSection('reading2') === 'reading' && cet.mapSection('cloze') === 'reading'
     && cet.mapSection('matching') === 'reading' && cet.mapSection('listening') === 'listening'
     && cet.mapSection('translation') === 'translation' && cet.mapSection('writing') === null,
@@ -9277,6 +9294,32 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && r.questions.every((q) => !q.answer || /^[A-Z]$/.test(q.answer)))
     && parsed.records.find((r) => r.part === 'listening')?.materials.some((m) => m.kind === 'transcript'),
   '统一结构：part 受控、答案仅字母、听力题带文字稿')
+
+  const audioRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lb-cet-audio-'))
+  const audioOut = path.join(audioRoot, 'out')
+  fs.mkdirSync(path.join(audioRoot, 'cet4', '2020-09', '第1套', '听力'), { recursive: true })
+  const fakeAudio = Buffer.from('ID3-fake-audio-for-smoke')
+  fs.writeFileSync(path.join(audioRoot, 'cet4', '2020-09', '第1套', '听力', '听力音频.m4a'), fakeAudio)
+  const audioQuestion = {
+    uid: 'cet4-2020-09-1:listening:1', paper_key: 'cet4-2020-09-1', section: 'listening', q_no: 1,
+    stem: 'Listen and choose', options_json: [{ key: 'A', text: 'a' }, { key: 'B', text: 'b' }], answer: 'A',
+  }
+  const audioSource = {
+    papers: [{ paper_key: 'cet4-2020-09-1', exam_type: 'cet4', audio_path: 'cet4/2020-09/第1套/听力/听力音频.m4a' }],
+    questions: [audioQuestion], materials: [], corrections: {},
+  }
+  const audioSlices = cet.planSlices(cet.buildRecords(audioSource).records)
+  const audioPrepared = await cet.prepareAudioUnits({ slices: audioSlices, source: audioSource, audioRoot, out: audioOut })
+  const audioRow = JSON.parse(audioSlices[0].body.trim())
+  assert(audioPrepared.stats.audioUnits === 1 && audioPrepared.stats.audioMissing === 0
+    && audioPrepared.unitsByPackage[0][0]?.audioId === 'cet4_2020_09_s1'
+    && audioPrepared.unitsByPackage[0][0]?.mimeType === 'audio/mp4'
+    && audioPrepared.unitsByPackage[0][0]?.sha256 === crypto.createHash('sha256').update(fakeAudio).digest('hex')
+    && fs.existsSync(path.join(audioOut, 'audio', 'cet4_2020_09_s1.m4a')),
+  '音频打包：源文件复制为 ASCII 名独立资源，audioUnits 带 mimeType/sha256，零缺失')
+  assert(audioRow.audioId === 'cet4_2020_09_s1'
+    && audioRow.questions.every((q) => q.audioId === 'cet4_2020_09_s1'),
+  'JSONL 写回：听力 set 与每题均带 audioId，播放器可严格一一对应')
   const noisyStem = (i) => `${i}:` + Array.from({ length: 220 }, (_, k) =>
     String.fromCharCode(33 + ((i * 31 + k * 7) % 90))).join('')
   const packed = cet.planSlices(cet.buildRecords({ ...fixture,
@@ -9374,6 +9417,11 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   assert(cetManifest.kind === 'cet-exam' && cetManifest.packages.length > 0
     && cetManifest.packages.every((p) => p.bytes <= 2 * 1024 * 1024 && p.sha256 && p.rawSha256),
   '真题清单：单包 ≤2MB 且双哈希齐全')
+  assert((cetManifest.stats?.audioUnits ?? 0) > 0
+    && cetManifest.packages.every((p) => Array.isArray(p.audioUnits))
+    && cetManifest.packages.some((p) => p.audioUnits.length > 0)
+    && cetManifest.packages.every((p) => p.audioUnits.every((u) => u.audioId && u.file.startsWith('audio/') && u.sha256 && u.bytes > 0)),
+  '真实音频清单：audioUnits > 0、每包只列自身引用且 sha256/字节齐全')
   let cetRows = 0
   for (const p of cetManifest.packages) {
     const buf = fs.readFileSync(path.join(cetPackDir, p.file))
@@ -9388,17 +9436,23 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
       assert(!/"(analysis_text|analysis_json|answer_source|evidence_urls|evidence_page|translation_json|reference_translation|sentence_insights|sentence_notes|explanation|note|notes|labels)":/.test(line)
         && !/参考答案|第三方解析|答案依据/.test(line)
         && row.questions.every((q) => !q.answer || /^[A-Z]$/.test(q.answer))
+        && row.questions.every((q) => !q.audioId || /^[a-z0-9]{4}_\d{4}_\d{2}_s\d+$/.test(q.audioId))
+        && (row.part !== 'listening' || /^[a-z0-9]{4}_\d{4}_\d{2}_s\d+$/.test(row.audioId || ''))
         && (row.part !== 'translation' || row.questions.every((q) => q.answer === '' && q.requiresAi === true)),
       `真题记录 ${row.id} 零解析字段、答案仅字母、翻译题留空`)
     }
   }
   assert(cetRows > 0, '真题包至少含一条可核验记录')
+  const audioSample = cetManifest.packages.flatMap((p) => p.audioUnits ?? [])[0]
+  assert(audioSample && fs.existsSync(path.join(cetPackDir, audioSample.file))
+    && fs.statSync(path.join(cetPackDir, audioSample.file)).size === audioSample.bytes,
+  '构建产物含真实听力音频，字节数与清单一致（不进 JSONL、不进 precache）')
 
   const cetDb = await loadModule('src/lib/cetExamDb.ts', 'cetdb')
-  assert(cetDb.CET_EXAM_DB_NAME === 'lingua_cet_exam_store' && cetDb.CET_EXAM_DB_VERSION === 1
+  assert(cetDb.CET_EXAM_DB_NAME === 'lingua_cet_exam_store' && cetDb.CET_EXAM_DB_VERSION === 2
     && cetDb.STORE_CET_SETS === 'cet_exam_sets' && cetDb.STORE_CET_PACKS === 'cet_exam_packs'
-    && cetDb.STORE_CET_PROGRESS === 'cet_exam_progress',
-  '真题独立库 v1：三表命名固定，不与 lexicon_entries 混用')
+    && cetDb.STORE_CET_PROGRESS === 'cet_exam_progress' && cetDb.STORE_CET_AUDIO === 'cet_audio_blobs',
+  '真题独立库 v2：四表命名固定，新增 cet_audio_blobs 不与 lexicon_entries 混用')
   const cleanCetDbSrc = stripComments(fs.readFileSync(path.join(root, 'src', 'lib', 'cetExamDb.ts'), 'utf8'))
   assert(cleanCetScript.includes('node:sqlite') && !cleanCetDbSrc.includes('localStorage'),
   '真题链路零新增 localStorage 键')
@@ -9419,6 +9473,16 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '答题进度只保存服务端生成的解析')
   assert(await cetBackend.deleteSetsByPack('cet4-2023-2023') === 1 && (await cetBackend.listSets()).length === 0,
   '删除真题包按 packId 连带清理记录')
+  const blobRec = {
+    audioId: 'cet4_2023_06_s1', blobData: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mp4' }),
+    mimeType: 'audio/mp4', packId: 'cet4-2023-2023', bytes: 3, sha256: 'x', updatedAt: 0,
+  }
+  assert(await cetBackend.putAudioBlobs([blobRec]) === 1
+    && (await cetBackend.getAudioBlob(blobRec.audioId))?.mimeType === 'audio/mp4',
+  '音频表按 audioId 写入 / 读取 Blob 与 mimeType')
+  await cetDb.removeCetExamPack('cet4-2023-2023')
+  assert(await cetBackend.getAudioBlob(blobRec.audioId) === null,
+  '删除真题包按 packId 级联清理听力音频，零残留')
   await cetDb.setCetExamBackend(null)
 
   const cetPackMod = await loadModule('src/services/cetExamPackService.ts', 'cetpack')
@@ -9426,6 +9490,105 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   assert(dirty && dirty.packId === 'p1' && !('analysis_text' in dirty) && !('fake' in dirty)
     && dirty.questions[0].answer === 'A',
   '下载服务二次白名单重建：混入的解析与未知字段不会落库')
+  const audioDirty = cetPackMod.sanitizeCetExamRow({ ...sampleSet, part: 'listening', audioId: 'cet4_2023_06_s1',
+    questions: [{ ...sampleSet.questions[0], audioId: 'cet4_2023_06_s1' }] }, 'p1', 'v1')
+  const badAudio = cetPackMod.sanitizeCetExamRow({ ...sampleSet, part: 'listening', audioId: '../../evil',
+    questions: [{ ...sampleSet.questions[0], audioId: '../../evil' }] }, 'p1', 'v1')
+  assert(audioDirty?.audioId === 'cet4_2023_06_s1'
+    && audioDirty.questions[0].audioId === 'cet4_2023_06_s1'
+    && !badAudio?.audioId && !badAudio?.questions[0].audioId,
+  '下载白名单：合法 audioId 透传，路径穿越/非法 id 一律丢弃')
+
+  assert(cetPackMod.audioResourceUrl({ audioId: 'cet4_2023_06_s1', file: 'audio/cet4_2023_06_s1.m4a' })
+      .endsWith('/audio/cet4_2023_06_s1.m4a')
+    && cetPackMod.audioResourceUrl({ audioId: 'cet4_2023_06_s1', file: 'audio/cet4_2023_06_s1.mp3' }) === ''
+    && cetPackMod.audioResourceUrl({ audioId: 'cet4_2023_06_s1', file: '../../evil/cet4_2023_06_s1.m4a' }) === ''
+    && cetPackMod.audioResourceUrl({ audioId: 'cet4_2023_06_s1', file: 'audio/cet6_2023_06_s1.m4a' }) === '',
+  '音频 URL 唯一拼接：真实 m4a 路径合法，mp3 / 路径穿越 / CET4-CET6 串音一律拒绝')
+
+  const fakeAudioBytes = new TextEncoder().encode('fake-audio-for-smoke')
+  const fakeAudioSha = crypto.createHash('sha256').update(Buffer.from(fakeAudioBytes)).digest('hex')
+  const fakeCetManifest = {
+    kind: 'cet-exam', generatedAt: 'test',
+    packages: [{ id: 'cet4-2023-2023', audioUnits: [{
+      audioId: 'cet4_2023_06_s1', file: 'audio/cet4_2023_06_s1.m4a',
+      mimeType: 'audio/mp4', bytes: fakeAudioBytes.length, sha256: fakeAudioSha,
+    }] }],
+  }
+  const audioFetchLog = []
+  const audioProgress = []
+  const audioBackend = cetPackMod.createMemoryCetExamBackend()
+  cetPackMod.setCetExamBackend(audioBackend)
+  cetPackMod.setCetExamTestHooks({
+    fetcher: async (url) => {
+      audioFetchLog.push(url)
+      if (url.includes('manifest.json')) return { bytes: new TextEncoder().encode(JSON.stringify(fakeCetManifest)) }
+      if (url.includes('.m4a')) return { bytes: fakeAudioBytes }
+      throw new Error(`unexpected fetch ${url}`)
+    },
+    hasher: async (b) => crypto.createHash('sha256').update(Buffer.from(b)).digest('hex'),
+  })
+  const audioOk = await cetPackMod.ensureCetAudio('cet4_2023_06_s1', {
+    onProgress: (p) => audioProgress.push(p),
+  })
+  const storedAudio = await audioBackend.getAudioBlob('cet4_2023_06_s1')
+  assert(audioOk && audioFetchLog.some((u) => u.includes('.m4a'))
+    && storedAudio?.blobData instanceof Blob && storedAudio.mimeType === 'audio/mp4'
+    && audioProgress.some((p) => p.status === 'downloading') && audioProgress.some((p) => p.status === 'ready')
+    && await cetPackMod.ensureCetAudio('cet4_2023_06_s1') === true,
+  '按需音频闭环：fetch → sha256 → Blob 写 cet_audio_blobs，进度回调完整，二次调用命中缓存')
+
+  const shaOf = (b) => crypto.createHash('sha256').update(Buffer.from(b)).digest('hex')
+  const packRow = { ...sampleSet, id: 'cet4-2023-06-1-listening', part: 'listening',
+    audioId: 'cet4_2023_06_s1', questions: [{ ...sampleSet.questions[0], audioId: 'cet4_2023_06_s1' }] }
+  const packText = `${JSON.stringify(packRow)}\n`
+  const packGz = zlib.gzipSync(Buffer.from(packText))
+  const twoUnits = [
+    { audioId: 'cet4_2023_06_s1', file: 'audio/cet4_2023_06_s1.m4a', mimeType: 'audio/mp4',
+      bytes: fakeAudioBytes.length, sha256: fakeAudioSha },
+    { audioId: 'cet4_2023_07_s1', file: 'audio/cet4_2023_07_s1.m4a', mimeType: 'audio/mp4',
+      bytes: fakeAudioBytes.length, sha256: fakeAudioSha },
+  ]
+  const fullManifest = { kind: 'cet-exam', generatedAt: 'test-full', packages: [{
+    id: 'cet4-2023-2023', kind: 'cet-exam', examType: 'CET4', years: [2023, 2023],
+    recordCount: 1, questionCount: 1, file: 'cet4-2023-2023.jsonl.pkg',
+    bytes: packGz.length, rawBytes: packText.length,
+    sha256: shaOf(packGz), rawSha256: shaOf(Buffer.from(packText)),
+    title: 'test', audioUnits: twoUnits,
+  }] }
+  const packFetchLog = []
+  const packProgress = []
+  const packBackend = cetPackMod.createMemoryCetExamBackend()
+  cetPackMod.setCetExamBackend(packBackend)
+  cetPackMod.setCetExamTestHooks({
+    fetcher: async (url) => {
+      packFetchLog.push(url)
+      if (url.includes('manifest.json')) return { bytes: new TextEncoder().encode(JSON.stringify(fullManifest)) }
+      if (url.endsWith('.jsonl.pkg')) return { bytes: new Uint8Array(packGz) }
+      if (url.includes('.m4a')) return { bytes: fakeAudioBytes }
+      throw new Error(`unexpected fetch ${url}`)
+    },
+    decompressor: async (bytes) => zlib.gunzipSync(Buffer.from(bytes)).toString('utf8'),
+    hasher: async (bytes) => shaOf(bytes),
+  })
+  const packResult = await cetPackMod.downloadCetExamPack('cet4-2023-2023', {
+    onProgress: (p) => packProgress.push(p),
+  })
+  assert(packResult.ok && packFetchLog.filter((u) => u.includes('.m4a')).length === 2
+    && (await packBackend.getAudioBlob('cet4_2023_06_s1'))?.blobData instanceof Blob
+    && (await packBackend.getAudioBlob('cet4_2023_07_s1'))?.blobData instanceof Blob
+    && packProgress.some((p) => p.status === 'downloading-audio' && p.audioTotal === 2
+      && p.audioDone > 0 && /正在下载听力音频（\d\/2）/.test(p.message || ''))
+    && packProgress.some((p) => p.status === 'ready' && p.audioDone === 2 && p.audioTotal === 2),
+  '包下载全量音频闭环：文本+2 段音频静默入库，「正在下载听力音频（X/Y）」进度达到终值')
+
+  const cleanPackSvc = stripComments(fs.readFileSync(path.join(root, 'src/services/cetExamPackService.ts'), 'utf8'))
+  assert(cleanPackSvc.includes('existing?.status === \'ready\'') && cleanPackSvc.includes('ensurePackAudio')
+    && cleanPackSvc.includes('AUDIO_CONCURRENCY = 2') && cleanPackSvc.includes('Math.min(AUDIO_CONCURRENCY')
+    && !cleanPackSvc.includes('按套按需下载') && !cleanPackSvc.includes('这里只下文本'),
+  '旧包重新下载自动补齐音频，下载阶段受控并发 2，无「只下文本」旧分支')
+  cetPackMod.setCetExamTestHooks(null)
+  cetPackMod.setCetExamBackend(null)
 
   const homeSrc = fs.readFileSync(path.join(root, 'src', 'pages', 'Home.tsx'), 'utf8')
   const settingsSrc = fs.readFileSync(path.join(root, 'src', 'pages', 'Settings.tsx'), 'utf8')
@@ -9457,6 +9620,68 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   await tick(240)
   assert(!!document.querySelector('[data-testid="cet-exam-library"]'),
   '运行时：设置页「CET 历年真题」可直达包管理页')
+
+  /* ============ CET 答题页：悬浮操作栏 / 单题聚焦 / 本地音频 ============ */
+  {
+    const sessionSrc = fs.readFileSync(path.join(root, 'src', 'pages', 'CetExamSession.tsx'), 'utf8')
+    const barSrc = fs.readFileSync(path.join(root, 'src', 'components', 'CetActionBar.tsx'), 'utf8')
+    const hookSrc = fs.readFileSync(path.join(root, 'src', 'lib', 'useAudioPlayer.ts'), 'utf8')
+    const cssSrc = fs.readFileSync(path.join(root, 'src', 'index.css'), 'utf8')
+    const cleanBar = stripComments(barSrc)
+    const cleanHook = stripComments(hookSrc)
+
+    assert(sessionSrc.includes('currentIndex') && sessionSrc.includes('showMaterials')
+      && sessionSrc.includes('cet-exam-toggle-materials') && sessionSrc.includes('set.questions[Math.min(currentIndex')
+      && sessionSrc.includes('<CetActionBar'),
+    'CET 单题聚焦：一次只渲染当前题，原文折叠，底部挂悬浮栏')
+    assert(cleanBar.includes('role="toolbar"') && !/<nav[\s>]/.test(cleanBar)
+      && cleanBar.includes('data-testid="cet-action-bar"') && cleanBar.includes('cet-bar-fold')
+      && cleanBar.includes('cet-action-bar--collapsed') && cleanBar.includes('cet-bar-expand'),
+    '悬浮栏用 role=toolbar 不占底栏，支持折叠为小圆球再展开')
+    assert(cleanBar.includes('CET_PLAYBACK_RATES.map') && cleanBar.includes('player.toggle')
+      && cleanBar.includes('player.seek') && cleanBar.includes('`cet-bar-rate-${r}`')
+      && !/<input[^>]*type="file"/.test(cleanBar) && !cleanBar.includes('loadFile')
+      && !cleanBar.includes('onPickLocalAudio') && !cleanBar.includes('cet-bar-pick-audio'),
+    '听力悬浮栏含播放/暂停/进度拖动/0.8x·1x·1.25x 倍速，零文件选择入口')
+    assert(cleanHook.includes("new Audio()") && cleanHook.includes('playbackRate')
+      && cleanHook.includes("removeAttribute('src')") && cleanHook.includes('URL.revokeObjectURL')
+      && cleanHook.includes("addEventListener('timeupdate'") && cleanHook.includes("removeEventListener('timeupdate'"),
+    '轻量音频 Hook 原生 audio + 事件清理 + blob/src 彻底释放')
+    assert(cleanHook.includes('loadBlob') && cleanHook.includes('URL.createObjectURL')
+      && cleanHook.includes('new Blob([blob]'),
+    '播放器支持从 IndexedDB Blob 建对象 URL，换源仍走统一 release 释放')
+    assert(sessionSrc.includes('getCetAudioBlob') && sessionSrc.includes('ensureCetAudio')
+      && sessionSrc.includes('player.loadBlob') && sessionSrc.includes('audioReqRef')
+      && sessionSrc.includes('audioId') && cleanBar.includes('audioPhase'),
+    '答题页按 audioId 取本地 Blob，缺失静默补下；切题序号守卫 + 悬浮栏三态提示')
+    assert(!cleanHook.includes('loadFile') && cleanHook.includes('音频缺失，请重新下载真题包')
+      && cleanHook.includes('URL.revokeObjectURL'),
+    '播放器彻底移除 loadFile，错误文案不再诱导用户选本地文件')
+    assert(!sessionSrc.includes('audioAttemptedRef') && sessionSrc.includes('audioInFlightRef')
+      && sessionSrc.includes('音频缺失，请重新下载真题包')
+      && cleanBar.includes('本地音频已就绪（断网可听）'),
+    '答题页失败可恢复：按 audioId 去重而不永久记失败，缺失统一提示重新下载')
+    const librarySrc = fs.readFileSync(path.join(root, 'src/pages/CetExamLibrary.tsx'), 'utf8')
+    assert(librarySrc.includes('aria-label="听力音频下载进度"') && librarySrc.includes('pct.audioDone')
+      && cleanPackSvc.includes('正在下载听力音频（${done}/${total}）'),
+    '包下载卡片显示 X/Y 音频进度条与「正在下载听力音频（X/Y）」文案')
+    assert(cssSrc.includes('.cet-action-bar {') && cssSrc.includes('backdrop-filter: blur(16px)')
+      && cssSrc.includes('env(safe-area-inset-bottom)') && cssSrc.includes('bottom: calc(90px')
+      && cssSrc.includes('.cet-bar-orb') && cssSrc.includes('@keyframes cet-bar-in'),
+    '悬浮栏 CSS：毛玻璃 + 轻阴影 + safe-area，位于 7 项底栏上方，折叠小球与动画齐备')
+    assert(sessionSrc.includes('choose(q, o.key)') && sessionSrc.includes('putCetExamProgress')
+      && sessionSrc.includes('explaining === q.qNo') && sessionSrc.includes('data-testid={`cet-exam-question-${q.qNo}`}'),
+    '作答 / 解析 / 存储写回与原题号 data-testid 逐字保留')
+    assert(document.querySelectorAll('nav button').length === 7,
+    '悬浮栏接入后底部导航仍固定 7 项（toolbar 不算 nav）')
+
+    const audioMod = await loadModule('src/lib/useAudioPlayer.ts', 'cet-audio-hook')
+    assert(audioMod.formatAudioTime(0) === '0:00' && audioMod.formatAudioTime(9.9) === '0:09'
+      && audioMod.formatAudioTime(75) === '1:15' && audioMod.formatAudioTime(-3) === '0:00'
+      && audioMod.formatAudioTime(NaN) === '0:00'
+      && audioMod.CET_PLAYBACK_RATES.join(',') === '0.8,1,1.25',
+    '音频时间格式化与倍速档位纯函数可核验')
+  }
 
   /* ============ 俄语 OpenRussian 词库：解析脚本 / 独立清单 / 词源映射 / 50+ 词 ============ */
   const ruScriptSrc = fs.readFileSync(path.join(root, 'scripts', 'parse-ru-dictionary.js'), 'utf8')
@@ -9592,6 +9817,12 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   const withCases = ruWordSource.firstShard('ru_a1').find((x) => x.cases?.nom)
   assert(withCases && withCases.cases.gen && withCases.cases.ins,
   '运行时：名词六格从 forms 正确映射（nom/gen/ins）')
+  // 连续 300 词去重：模拟高频刷题，确认新大包不会「背完种子词」提前耗尽
+  const ruShard = ruWordSource.firstShard('ru_a1')
+  const ruSeen = new Set()
+  for (const w of ruShard) ruSeen.add(String(w.word).toLowerCase())
+  assert(ruShard.length >= 500 && ruSeen.size === ruShard.length,
+  `运行时：A1 大包连续可取 ${ruShard.length} 个不重复词（≥300 需求），不再提示种子词耗尽`)
   ruWordSource.uninstallOfflineWordSource()
   ruWordSource.setOfflinePackBackend(null)
   ruPackSvc.setOfflinePackTestHooks(null)
@@ -9916,11 +10147,12 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     assert(dictationSrc.includes('handle.cancel()') && dictationSrc.includes('epoch !== epochRef.current) return'),
     '巡检：getUserMedia 异步期间卸载会就地 cancel 录音器，麦克风不残留')
 
-    // 3) 备份覆盖 6 库 11 表 + 31 键，纯导出不写 localStorage
+    // 3) 备份覆盖 6 库 12 表 + 31 键，纯导出不写 localStorage
     const BACKUP = await loadModule('src/lib/dataBackup.ts', 'databackup')
     const refDbs = new Set(BACKUP.BACKUP_STORES.map((s) => s.db))
-    assert(BACKUP.BACKUP_STORES.length === 11 && refDbs.size === 6,
-    '巡检：备份清单覆盖 6 个 IndexedDB 库 11 张表')
+    assert(BACKUP.BACKUP_STORES.length === 12 && refDbs.size === 6
+      && BACKUP.BACKUP_STORES.some((s) => s.store === 'cet_audio_blobs' && s.skipContent === true),
+    '巡检：备份清单覆盖 6 库 12 表，音频表标记 skipContent')
     const needStores = ['free_talk_memory', 'cet_exam_sets', 'cet_exam_progress', 'lexicon_entries', 'offline_pack_chunks', 'dict_packs', 'vision_cache']
     assert(needStores.every((s) => BACKUP.BACKUP_STORES.some((r) => r.store === s)),
     '巡检：鱼的记忆 / CET 真题与进度 / 离线词库 / 离线词典 / OCR 缓存均纳入导出')
@@ -9967,6 +10199,10 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     '运行时：鱼的记忆表数据进入备份 JSON')
     assert(Array.isArray(snap.warnings) && snap.counts['lingua_cet_exam_store/cet_exam_progress（真题进度）'] === 0,
     '运行时：单表读取失败只记 warning 并置空，不阻断整体导出')
+    assert(Array.isArray(snap.skipped) && snap.skipped.some((s) => s.includes('cet_audio_blobs'))
+      && Array.isArray(snap.indexedDB['lingua_cet_exam_store']?.cet_audio_blobs)
+      && snap.indexedDB['lingua_cet_exam_store'].cet_audio_blobs.length === 0,
+    '运行时：听力音频列入清单但不导出 Blob，backup JSON 不膨胀')
     const json = BACKUP.serializeBackup(snap)
     assert(JSON.parse(json).format === 'linguabuddy-backup' && BACKUP.backupFileName(fixedDate).includes('20261208'),
     '运行时：备份 JSON 可序列化且文件名带日期戳')
@@ -10061,7 +10297,7 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
 
   console.log('\n控制台错误数:', errors.length)
   if (errors.length) console.log(errors.slice(0, 3).join('\n'))
-  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·官方精选完整包下载界面已拔除（老词库仍按内置读取）·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留）/ 文化每日滚动视频（TED/YouTube 官方 RSS 只取元数据·GitHub Actions 每日 UTC16:00 同步并 commit 触发重建·最多 10 新恒定 20 条·失败不覆盖旧清单·官方 embed iframe + 无嵌入权限外链降级·零视频文件零加密直链）/ Query 双界面升级（视频 createMediaElementSource 抽音轨 ≤15MB/2min 静音播放进度·音视频四段 Markdown 含文化现象与特定表达解析·拍照解析全文翻译置顶四段·零依赖 MarkdownBlock 标题/列表/加粗·20s 深度解析骨架屏与超时兜底·Mock 同构降级）/ API Token 治理（4 轮滑动窗口·对话 700/解析 1000 输出上限·研讨按提问切片·查词两层本地优先·首轮不拦截且第 2 轮起短问候走本地 Mock·会话内 LRU 文本缓存·lite/flagship 模型分流·vision_cache 零改动）/ 大肥鱼长短期记忆（10 轮/3000 字触发·≤100 字第三人称摘要并入 system 且防 OOC 仍为末条·独立 free_talk_memory 表·后台静默压缩·失败即滑动窗口兜底不阻塞·设置页逐鱼清除记忆）/ 英俄词库体系对齐（同一词库中心双 Tab·同一包库组件按 lang 过滤·英语 7 库并集矩阵逐库零删改/同形内置优先/不串台·卸载幂等撤销·CET4 与 C1 包下载→学习闭环）/ 英语 S2.5 单屏化（英语自评入口推进独立 readaloud·英俄按语言分流互斥渲染·S2 无录音节点/S2.5 无释义节点·舞台视口高度约束+sticky 操作条·保留去拼写）/ 英语 S2.5 录音底层统一（真实模式复用俄语 startRecording(MediaRecorder)+服务端 ASR·10 秒上限只在服务层自动 stop·speech.ts 手动铁律零改动·中途停/录满/转写失败三路径全验证·仍不给分数） / CET 历年真题（双输入解析·真实 SQLite better-sqlite3 直读与列白名单·kaoyan 整卷排除·听力文字稿补题干·matching 段落生成选项·翻译题干取中文段落·白名单清洗零第三方解析·答案仅字母·gzip ≤2MB 双哈希独立清单·跨包不重复·独立 IndexedDB 三表·学习页与设置页双入口·逐题作答与 AI 讲解·底栏 7 项与 31 键不变）/ 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 大肥鱼语音升级（服务端 TTS 代理·音色白名单与静音·语音直发转写与节奏统计·隐藏目标 Prompt·鼓励式建议卡·31 键与 7 底栏不变）/ 全项目健壮性巡检（摄像头绑定定时器与听写异步窗口两处泄漏已修·七个网络服务 catch 全绿·数据备份覆盖 31 键加 6 库 11 表含鱼的记忆与 CET 真题·MAINTENANCE 维护手册）/ 全面性能优化（18+ 页面 React.lazy 代码分割主 chunk 降 43%·同 React 重挂载守冻结契约·虚拟滚动限长列表 DOM·gzip 解压与 JSON.parse 移入 Web Worker·500 条事务批写·PWA precache 零离线包·11 条性能断言） 全部通过')
+  console.log('\n🎉 SMOKE TEST PASSED — 原有流程 / 雅思六档 / 四维度 / 语音评判 / 录音转文字 / 文学长廊（公版书库·三视图·证据校验·苏格拉底研讨·迁移）/ 文化视角视频（白名单·官方嵌入·短引用·观后讨论·迁移·三层储量：50 条种子（44 基线 + 6 条 playlist-only 补强）·播放列表注册表·手动同步·库健康度）/ Word Lab 词场（7 库分片·五步状态机·艾宾浩斯阶梯并轨 SM-2·3 Agent·6 新键·易错本·S0 满额·迁移）/ 词场多语言（俄语 ТРКИ A1/A2·重音/性别/双语例句契约·language 排程标记隔离·settings.wordLanguage 持久化不新增键·ru-RU 发音与缺包提示·33 字母软键盘·语言切换面板与词库替换·名词六格变格数据·S2 性别Badge与变格折叠卡·S2.5 西里尔原句保真显示与中俄对照修复·俄语 S2/S2.5 步骤拆分（独立 readaloud step·S2 精简无变格表·S2.5 独立录音评分页·MediaRecorder 手动录音红点正计时·VoiceAssessmentAgent 纯前端 PCM 评分三维度·重录/完成·无麦降级）·й/и 识别修复（词库 stripStress 保护 U+0306·NFC 归一消假错·大小写空格容错·и↔й 红色提示·键盘高亮小圆点分离）·词场垂直间距收拢·S3 防卡死（错误保留输入·自动聚焦·提交不锁死·温柔提示·三次错误展答案+下一步放行·局部修改））/ S2.5 跟读朗读（听标准音·词级比对·10s/0.8s/静音·四级降级·Mock 演示·第 24 键·发音待留意）/ Growth System（awardXp 统一入口·幂等账本·等级曲线·streak 冻结卡·27 枚成就·成长页/成就页·XpToast/LevelUpBanner·4 新键与一次性迁移）/ China Learner Track（四轨道 40 原创单元·struggle 可见·结构级反馈优先级·省份默认关闭·来源许可分层·2 个场景词包·Dialogue assessmentFocus·第 29 键·Mock 全流程）/ CEFR 等级层（三模块分级内容池 39 单元·cefrBasis≥3 项依据·LevelFilterService 共用筛选·跳级/留级/显示全部·第 30 键·每日计划读 active·刷新持久化）/ 对话语音层（自动朗读·真实音色 getVoices·按句切分·TTS 与识别互斥·levelProfile 等级硬约束·角色音色绑定·第 31 键·降级不静默失败）/ PWA 离线壳（vite-plugin-pwa·registerType prompt·manifest.webmanifest·iOS meta·App Shell 预缓存·用户点确认才更新）/ 刷新持久化 / 全局错误边界（防白屏·怒气小脸·双保险·零网络改动） / Netlify 全栈迁移（Functions·双代理·同源 invokeChat） / 徽章隐藏兜底（纯 CSS·五重锁） / 防刷限流（内存 IP 双窗口·429 契约·前端优雅提示） / 前端异常处理（双层错误边界·500/401 红色系统提示·离线功能隔离） / PWA 更新提示迁移（virtual:pwa-register/react·useRegisterSW·唯一注册入口·底部不遮导航） / AI 发音评测（evaluate 函数·复用 IP 限流·eval: 独立分桶·口音切换·得分环·XP 幂等·易错词库） / 大肥鱼自由对话（freetalk 函数·6 条鱼立体立绘 WebP·人设锁死 Prompt·防 OOC 末条指令·防提示注入·英美澳口音 TTS·6 套朗读动作·主题色变量·人设化总结 JSON·8 次/分钟独立分桶限流·悬浮电子宠物四态机·人设分岔 CSS 动作·显隐开关）/ 内置语音转写（Android 录音降级·webm→16kHz WAV·DeepSeek ASR·asr 独立分桶·假录音器端到端回归·method 误传时间戳回归护栏）/ 移动端语音兼容（UA 分诊·手势内开麦·安全上下文硬门槛·不支持弹窗与文字输入出路）/ 手动录音模式（Start/Stop 仅用户点击·无静音/时长自动停止·原生 onend 续听·emit 唯一出口·三处麦克风两态波形 UI）/ 首页场景库（40 场景·生活/职场/学术/旅行四类·等级 Tab 下划线高亮·挑战模式提示·任意等级零拦截直接进对话·两个文字入口·输入框主体不变·不新增存储键）/ 文化信息流（圆角搜索·新闻式分类 Tab·纯文字快讯·大图蒙版头条·视频混排·齿轮收纳·品牌配色与层级护栏）/ 大文本存储迁移（IndexedDB 双表·索引/正文分离·字数与 CEFR 派生指标保留·迁移幂等·端到端零丢失·31 键契约不变）/ 内容扩充（书架 129 本公版书元数据·难度/主题筛选·每页 20 分页·古登堡搜索不编 ID / 文化 50+55=105 条合规视频·playlist-only 零编造 / 电影 10 部 JSON·预告片纯净化（移除全片跳转）·2 部真实 BV 号应用内 iframe 播放·3s 超时/空源/onError 降级海报·无盗版无网盘·动态 import 不进 31 键）/ 查询 Query（独立视图不占底栏·首页入口 navigate(query)·音视频翻译拖拽区+ASR→chat+视频抽音轨降级+一键复制·拍照 OCR 后置摄像头 Hook+权限拒绝降级+结构化解析·离线词典独立 IndexedDB 库+内置英/俄词包+前缀检索+按语言 TTS·全局 wordLanguage 联动翻译/OCR/发音·零新增 localStorage 键·零新增依赖）/ 离线词库包真实数据落地（word-atlas CC BY 4.0 主源优先·老词库 479 条扫描补缺 174 条·按词条 cefr/level 归档含 RU_A2·17 包（8 个 CEFR 整级大包 + 9 个老词库专属包）·词场首页极简零平铺·二级词库中心双 Tab·无第 N 片·官方精选完整包下载界面已拔除（老词库仍按内置读取）·manifest 统计可核验·内置词条零删除且同形内置优先·legacyDeck 归库不串台·startPackSession 从包内取词·.pkg 后缀规避自动解压·真实浏览器下载→学习闭环·--limit 测试入口保留）/ 文化每日滚动视频（TED/YouTube 官方 RSS 只取元数据·GitHub Actions 每日 UTC16:00 同步并 commit 触发重建·最多 10 新恒定 20 条·失败不覆盖旧清单·官方 embed iframe + 无嵌入权限外链降级·零视频文件零加密直链）/ Query 双界面升级（视频 createMediaElementSource 抽音轨 ≤15MB/2min 静音播放进度·音视频四段 Markdown 含文化现象与特定表达解析·拍照解析全文翻译置顶四段·零依赖 MarkdownBlock 标题/列表/加粗·20s 深度解析骨架屏与超时兜底·Mock 同构降级）/ API Token 治理（4 轮滑动窗口·对话 700/解析 1000 输出上限·研讨按提问切片·查词两层本地优先·首轮不拦截且第 2 轮起短问候走本地 Mock·会话内 LRU 文本缓存·lite/flagship 模型分流·vision_cache 零改动）/ 大肥鱼长短期记忆（10 轮/3000 字触发·≤100 字第三人称摘要并入 system 且防 OOC 仍为末条·独立 free_talk_memory 表·后台静默压缩·失败即滑动窗口兜底不阻塞·设置页逐鱼清除记忆）/ 英俄词库体系对齐（同一词库中心双 Tab·同一包库组件按 lang 过滤·英语 7 库并集矩阵逐库零删改/同形内置优先/不串台·卸载幂等撤销·CET4 与 C1 包下载→学习闭环）/ 英语 S2.5 单屏化（英语自评入口推进独立 readaloud·英俄按语言分流互斥渲染·S2 无录音节点/S2.5 无释义节点·舞台视口高度约束+sticky 操作条·保留去拼写）/ 英语 S2.5 录音底层统一（真实模式复用俄语 startRecording(MediaRecorder)+服务端 ASR·10 秒上限只在服务层自动 stop·speech.ts 手动铁律零改动·中途停/录满/转写失败三路径全验证·仍不给分数） / CET 历年真题（双输入解析·真实 SQLite better-sqlite3 直读与列白名单·kaoyan 整卷排除·听力文字稿补题干·matching 段落生成选项·翻译题干取中文段落·白名单清洗零第三方解析·答案仅字母·gzip ≤2MB 双哈希独立清单·跨包不重复·独立 IndexedDB 三表·学习页与设置页双入口·逐题作答与 AI 讲解·底栏 7 项与 31 键不变）/ 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 俄语 OpenRussian 词库（CC BY-SA 4.0·58,821 词 51,996 带重音 72 万变位·独立清单合并主清单 17 条冻结不变·去重复音保留 ё·英文兜底与中文接口预留·A1–C2 六档六包 ≤2MB 双哈希·下载校验落库闭环·词场注入 50+ 词·重音与六格映射·两处署名） / 大肥鱼语音升级（服务端 TTS 代理·音色白名单与静音·语音直发转写与节奏统计·隐藏目标 Prompt·鼓励式建议卡·31 键与 7 底栏不变）/ 全项目健壮性巡检（摄像头绑定定时器与听写异步窗口两处泄漏已修·七个网络服务 catch 全绿·数据备份覆盖 31 键加 6 库 11 表含鱼的记忆与 CET 真题·MAINTENANCE 维护手册）/ 全面性能优化（18+ 页面 React.lazy 代码分割主 chunk 降 43%·同 React 重挂载守冻结契约·虚拟滚动限长列表 DOM·gzip 解压与 JSON.parse 移入 Web Worker·500 条事务批写·PWA precache 零离线包·11 条性能断言）/ CET 答题界面重构（单题聚焦·原文折叠·底部毛玻璃悬浮栏常驻 TabBar 上方·safe-area 适配·听力播放/拖动进度/0.8x·1x·1.25x 倍速·全自动音频播放·切题/折叠/提交·audio 彻底释放）/ CET 听力音频闭环（audioId 从 audio_path 原文推导·CET4/CET6 不串音·76 段音频独立静态资源·随包全量静默下载 Blob 存 cet_audio_blobs·X/Y 进度·对象 URL 播放与 revoke·零文件选择入口·备份只列清单·7 底栏与 31 键不变） 全部通过')
 } catch (err) {
   console.error(err)
   console.log('\n控制台错误:', errors.slice(0, 5).join('\n'))

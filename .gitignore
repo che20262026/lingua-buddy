@@ -4,6 +4,7 @@ dev-dist/
 *.local
 .DS_Store
 .vite/
+.cache/
 npm-debug.log*
 .env
 .vs/

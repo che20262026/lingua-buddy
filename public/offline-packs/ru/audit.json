@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-08T14:20:20.350Z",
+  "generatedAt": "2026-12-10T12:20:33.261Z",
   "source": "https://github.com/Badestrand/russian-dictionary",
   "license": "CC BY-SA 4.0",
   "note": "level 为上游顺序近似分档（源数据无 CEFR 字段），不是官方 CEFR 定级；freq 为顺序代理值。",

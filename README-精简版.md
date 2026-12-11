@@ -129,6 +129,7 @@ MediaRecorder → decodeAudioData → analyzePcm（能量分帧 / 静音阈值 /
   | 种子层 | 内置书与视频全文 | JS bundle（永远兜底，免网络） |
 - **后端**：Netlify Functions 五个函数（chat / evaluate / freetalk / transcribe / tts），共用 `AI_ENDPOINT` 一个常量；本地 Express 复用同一份 `invokeChat()`，**浏览器里的路径与线上逐字节相同**。
 - **大肥鱼语音升级**：`/.netlify/functions/tts` 在服务端用开源 `@andresaya/edge-tts`（GPL-3.0，免密钥）合成二次元声线；前端只收 base64 音频转 Blob 播放，失败/限流自动退回浏览器原生朗读。音色与静音写进既有第 31 键，练习目标写进既有设置键，零新增 localStorage 键、零新增底栏项。语音直发按钮走「录音 → 转写 → 音频节奏统计 + 练习目标隐藏 Prompt → 回复 + 鼓励式建议卡」，原麦克风仍只转文字供核对。
+- **CET 听力音频闭环**：`scripts/parse-cet-sqlite.js --audio-root <源题库resources目录>` 会从 `audio_path` 原文推导 `cet4_YYYY_MM_sN` 形式的 `audioId`（CET4/CET6 同年月不串音），把 76 段 m4a 复制为 `public/offline-packs/cet-exams/audio/<audioId>.m4a` 独立静态资源；JSONL 听力题与套卷都带 `audioId`，manifest 的 `audioUnits` 记录文件/字节/sha256。点「下载真题包」即把文本与本包全部音频一次性静默下完（受控并发 2，避免移动端一次驻留数百 MB）：fetch → sha256 校验 → Blob 写入 `cet_audio_blobs`，进度显示「正在下载听力音频（X/Y）」；旧包重新下载会自动补齐缺失音频。进入听力题按 audioId 查表，`URL.createObjectURL` 绑定原生 audio 播放，缺失提示「音频缺失，请重新下载真题包」，全程无文件选择入口；切题/卸载释放对象 URL。备份 JSON 只列音频表清单，不导出二进制。
 - **密钥**：只在服务端环境变量（`process.env.LLM_API_KEY`），**绝不 `VITE_` 前缀**（会被打进浏览器 bundle）。
 - **限流**：同一份 `netlify/lib/rateLimit.ts`，用桶前缀隔离（`eval:` / `asr:` 等），默认对话 5/50、鱼塘 8/50、转写 6/50（次/分钟 · 次/日）。
 

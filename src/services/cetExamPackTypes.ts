@@ -22,6 +22,8 @@ export interface CetExamQuestion {
   /** 单个答案字母；空串 = 翻译题或题库缺答案，由服务端 AI 生成解析 */
   answer: string
   requiresAi?: boolean
+  /** 听力题对应的音频单元 id；与 manifest.audioUnits / cet_audio_blobs 严格一一对应 */
+  audioId?: string
 }
 
 export interface CetExamMaterial {
@@ -40,11 +42,33 @@ export interface CetExamSet {
   part: CetExamPart
   materials: CetExamMaterial[]
   questions: CetExamQuestion[]
+  /** 遗留相对路径，仅作展示；播放一律以 audioId 为准 */
   audioUrl?: string
+  audioId?: string
   /** 反查所属包，删除包时连带清理 */
   packId: string
   dataVersion: string
   importedAt: number
+}
+
+/** IndexedDB cet_audio_blobs 表记录：二进制 Blob 独立存储，绝不写 localStorage */
+export interface CetAudioBlobRecord {
+  audioId: string
+  blobData: Blob
+  mimeType: string
+  packId: string
+  bytes: number
+  sha256: string
+  updatedAt: number
+}
+
+/** manifest 中单个听力音频单元：二进制独立静态资源，绝不进 JSONL */
+export interface CetAudioUnit {
+  audioId: string
+  file: string
+  mimeType: string
+  bytes: number
+  sha256: string
 }
 
 /** manifest 中单个真题包 */
@@ -61,6 +85,8 @@ export interface CetExamManifestItem {
   sha256: string
   rawSha256: string
   title: string
+  /** 本包听力题引用的音频单元；按 audioId 下载，不进 precache */
+  audioUnits?: CetAudioUnit[]
   synthetic?: boolean
 }
 
@@ -74,6 +100,9 @@ export interface CetExamManifestStats {
   droppedNoOptions: number
   droppedBadPaperKey: number
   removedFields: Record<string, number>
+  audioUnits?: number
+  audioBytes?: number
+  audioMissing?: number
 }
 
 /** public/offline-packs/cet-exams/manifest.json 根结构 */
@@ -110,10 +139,17 @@ export interface CetExamProgressRecord {
 /** 下载进度回调（与离线词库包保持同构） */
 export interface CetExamProgress {
   packId: string
-  status: 'checking' | 'downloading' | 'decompressing' | 'verifying' | 'writing' | 'ready' | 'error' | 'aborted'
+  status: 'checking' | 'downloading' | 'decompressing' | 'verifying' | 'writing'
+    | 'downloading-audio' | 'ready' | 'error' | 'aborted'
   bytesDownloaded: number
   bytesTotal: number
   recordsWritten: number
+  /** 音频下载字节数，文本与音频分开计数，避免进度条跳动 */
+  audioBytesDownloaded?: number
+  audioBytesTotal?: number
+  /** 音频段数进度，用于「正在下载听力音频（X/Y）」文案与进度条 */
+  audioDone?: number
+  audioTotal?: number
   message?: string
 }
 

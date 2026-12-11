@@ -5,10 +5,11 @@
  * smoke 冻结，升版本加表会破坏既有基线。真题包与背单词词库毫无关系，
  * 尤其不能写进 lexicon_entries。这里零 localStorage 键，生命周期自管。
  *
- * 三张表：
- * - cet_exam_sets     一套卷一个 part 的记录（题干 / 选项 / 字母 / 原文材料）
+ * 四张表：
+ * - cet_exam_sets     一套卷一个 part 的记录（题干 / 选项 / 字母 / 原文材料 / audioId）
  * - cet_exam_packs    已下载包元数据与校验值
  * - cet_exam_progress 逐题作答记录（含我们服务端生成的解析缓存）
+ * - cet_audio_blobs   听力音频 Blob（v2 新增，按 audioId 一一对应，零 localStorage 键）
  *
  * 约定（沿用 db.ts / offlinePackDb.ts 的成熟模式）：
  * - 所有方法都不抛异常，失败返回安全默认值；
@@ -16,14 +17,17 @@
  * - 清空入口给 resetAll / 删除包调用。
  */
 import type {
-  CetExamSet, CetExamPackMeta, CetExamProgressRecord, CetExamType,
+  CetExamSet, CetExamPackMeta, CetExamProgressRecord, CetExamType, CetAudioBlobRecord,
 } from '../services/cetExamPackTypes'
 
 export const CET_EXAM_DB_NAME = 'lingua_cet_exam_store'
-export const CET_EXAM_DB_VERSION = 1
+/** v2 新增 cet_audio_blobs（听力音频二进制），旧三表结构与语义不变 */
+export const CET_EXAM_DB_VERSION = 2
 export const STORE_CET_SETS = 'cet_exam_sets'
 export const STORE_CET_PACKS = 'cet_exam_packs'
 export const STORE_CET_PROGRESS = 'cet_exam_progress'
+export const STORE_CET_AUDIO = 'cet_audio_blobs'
+export const IDX_CET_AUDIO_PACK = 'byPack'
 export const IDX_CET_EXAM_YEAR = 'byExamYear'
 export const IDX_CET_PACK = 'byPack'
 export const IDX_CET_PART = 'byPart'
@@ -42,6 +46,9 @@ export interface CetExamBackend {
   putProgress: (rec: CetExamProgressRecord) => Promise<boolean>
   listProgressBySet: (setId: string) => Promise<CetExamProgressRecord[]>
   deleteProgressByPack: (packId: string, setIds: string[]) => Promise<number>
+  putAudioBlobs: (list: CetAudioBlobRecord[]) => Promise<number>
+  getAudioBlob: (audioId: string) => Promise<CetAudioBlobRecord | null>
+  deleteAudioByPack: (packId: string) => Promise<number>
   clear: () => Promise<void>
 }
 
@@ -51,6 +58,7 @@ export function createMemoryCetExamBackend(): CetExamBackend {
   const sets = new Map<string, CetExamSet>()
   const packs = new Map<string, CetExamPackMeta>()
   const progress = new Map<string, CetExamProgressRecord>()
+  const audio = new Map<string, CetAudioBlobRecord>()
   return {
     async putSets(list) {
       let n = 0
@@ -79,7 +87,18 @@ export function createMemoryCetExamBackend(): CetExamBackend {
       for (const [id, r] of progress) if (ids.has(r.setId)) { progress.delete(id); n += 1 }
       return n
     },
-    async clear() { sets.clear(); packs.clear(); progress.clear() },
+    async putAudioBlobs(list) {
+      let n = 0
+      for (const item of list) { if (item?.audioId) { audio.set(item.audioId, item); n += 1 } }
+      return n
+    },
+    async getAudioBlob(audioId) { return audio.get(audioId) ?? null },
+    async deleteAudioByPack(packId) {
+      let n = 0
+      for (const [id, r] of audio) if (r.packId === packId) { audio.delete(id); n += 1 }
+      return n
+    },
+    async clear() { sets.clear(); packs.clear(); progress.clear(); audio.clear() },
   }
 }
 
@@ -114,6 +133,10 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_CET_PROGRESS)) {
         const p = db.createObjectStore(STORE_CET_PROGRESS, { keyPath: 'id' })
         p.createIndex(IDX_CET_SET, 'setId', { unique: false })
+      }
+      if (!db.objectStoreNames.contains(STORE_CET_AUDIO)) {
+        const a = db.createObjectStore(STORE_CET_AUDIO, { keyPath: 'audioId' })
+        a.createIndex(IDX_CET_AUDIO_PACK, 'packId', { unique: false })
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -198,8 +221,27 @@ const nativeBackend: CetExamBackend = {
     const ok = await write(STORE_CET_PROGRESS, (s) => { for (const r of targets) s.delete(r.id) })
     return ok ? targets.length : 0
   },
+  async putAudioBlobs(list) {
+    let n = 0
+    for (let i = 0; i < list.length; i += 20) {
+      const batch = list.slice(i, i + 20)
+      const ok = await write(STORE_CET_AUDIO, (s) => { for (const item of batch) s.put(item) })
+      if (ok) n += batch.length
+    }
+    return n
+  },
+  async getAudioBlob(audioId) {
+    return await read(STORE_CET_AUDIO, (s) => s.get(audioId) as IDBRequest<CetAudioBlobRecord | undefined>, undefined)
+      .then((r) => r ?? null)
+  },
+  async deleteAudioByPack(packId) {
+    const ids = await read(STORE_CET_AUDIO, (s) => s.index(IDX_CET_AUDIO_PACK).getAllKeys(packId) as IDBRequest<IDBValidKey[]>, [])
+      .catch(() => [] as IDBValidKey[])
+    const ok = await write(STORE_CET_AUDIO, (s) => { for (const id of ids) s.delete(id) })
+    return ok ? ids.length : 0
+  },
   async clear() {
-    for (const store of [STORE_CET_SETS, STORE_CET_PACKS, STORE_CET_PROGRESS]) {
+    for (const store of [STORE_CET_SETS, STORE_CET_PACKS, STORE_CET_PROGRESS, STORE_CET_AUDIO]) {
       await write(store, (s) => { s.clear() })
     }
   },
@@ -243,11 +285,21 @@ export async function putCetExamProgress(rec: CetExamProgressRecord): Promise<bo
 export async function listCetExamProgressBySet(setId: string): Promise<CetExamProgressRecord[]> {
   try { return await getBackend().listProgressBySet(setId) } catch { return [] }
 }
+export async function putCetAudioBlobs(list: CetAudioBlobRecord[]): Promise<number> {
+  try { return await getBackend().putAudioBlobs(list) } catch { return 0 }
+}
+export async function getCetAudioBlob(audioId: string): Promise<CetAudioBlobRecord | null> {
+  try { return await getBackend().getAudioBlob(audioId) } catch { return null }
+}
+export async function deleteCetAudioByPack(packId: string): Promise<number> {
+  try { return await getBackend().deleteAudioByPack(packId) } catch { return 0 }
+}
 export async function removeCetExamPack(packId: string): Promise<void> {
   const sets = await listCetExamSets().catch(() => [])
   const owned = sets.filter((s) => s.packId === packId).map((s) => s.id)
   await getBackend().deleteProgressByPack(packId, owned).catch(() => 0)
   await getBackend().deleteSetsByPack(packId).catch(() => 0)
+  await getBackend().deleteAudioByPack(packId).catch(() => 0)
   await getBackend().deletePack(packId).catch(() => {})
 }
 export async function clearCetExamData(): Promise<void> {

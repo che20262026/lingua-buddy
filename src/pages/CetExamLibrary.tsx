@@ -95,7 +95,20 @@ export function CetExamLibrary() {
                     <p className="text-[10px] text-muted">{p.questionCount} 题 · {(p.bytes / 1024).toFixed(0)} KB · {p.recordCount} 组</p>
                     {p.synthetic && <p className="text-[10px] text-coral-600">合成样例 · 仅供自测</p>}
                     {pct && pct.status !== 'ready' && (
-                      <p className="text-[10px] text-brand-600">{pct.status} · {pct.recordsWritten} 组</p>
+                      <div className="mt-1">
+                        <p className="text-[10px] text-brand-600" data-testid={`cet-exam-progress-${p.id}`}>
+                          {pct.message || `${pct.status} · ${pct.recordsWritten} 组`}
+                        </p>
+                        {!!pct.audioTotal && (
+                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
+                            role="progressbar" aria-label="听力音频下载进度"
+                            aria-valuemin={0} aria-valuemax={pct.audioTotal} aria-valuenow={pct.audioDone ?? 0}
+                            data-testid={`cet-exam-audio-progress-${p.id}`}>
+                            <div className="h-full rounded-full bg-brand-500 transition-all"
+                              style={{ width: `${Math.round(((pct.audioDone ?? 0) / pct.audioTotal) * 100)}%` }} />
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                   {installed ? (

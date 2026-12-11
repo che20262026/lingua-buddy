@@ -7,11 +7,11 @@
  */
 import {
   putCetExamPack, putCetExamSets, listCetExamPacks, removeCetExamPack,
-  getCetExamPack,
+  getCetExamPack, getCetAudioBlob, putCetAudioBlobs,
 } from '../lib/cetExamDb'
 import type {
   CetExamManifest, CetExamManifestItem, CetExamPackMeta, CetExamSet, CetExamType,
-  CetExamProgress, CetExamDownloadResult,
+  CetExamProgress, CetExamDownloadResult, CetAudioUnit, CetAudioBlobRecord,
 } from './cetExamPackTypes'
 
 export type {
@@ -58,6 +58,25 @@ async function defaultHasher(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+/** audioId 严格白名单：cet4_2020_09_s1 / cet6_2015_06_s3 */
+const AUDIO_ID_RE = /^[a-z0-9]{4}_\d{4}_\d{2}_s\d+$/
+const validAudioId = (v: unknown): string => typeof v === 'string' && AUDIO_ID_RE.test(v) ? v : ''
+
+/**
+ * 音频静态资源 URL 的唯一拼接入口。
+ * 真实产物是 audio/<audioId>.m4a（mimeType audio/mp4），绝不是 .mp3；
+ * 一律以 manifest 的 unit.file 为准，且文件名中的 id 必须与 unit.audioId 完全一致，
+ * 从而同时挡住路径穿越与 CET4/CET6 串音。
+ */
+export function audioResourceUrl(unit: Pick<CetAudioUnit, 'audioId' | 'file'>): string {
+  if (!validAudioId(unit?.audioId)) return ''
+  const match = /^audio\/([a-z0-9_]+)\.m4a$/.exec(
+    typeof unit?.file === 'string' ? unit.file : '',
+  )
+  if (!match || match[1] !== unit.audioId) return ''
+  return `${PACK_DIR}${match[0]}`
+}
+
 const fetcher = () => hooks.fetcher ?? defaultFetcher
 const decompressor = () => hooks.decompressor ?? defaultDecompressor
 const hasher = () => hooks.hasher ?? defaultHasher
@@ -100,6 +119,7 @@ export function sanitizeCetExamRow(raw: unknown, packId: string, dataVersion: st
       options,
       answer,
       requiresAi: !answer || item.requiresAi === true,
+      ...(validAudioId(item.audioId) ? { audioId: validAudioId(item.audioId) } : {}),
     }
   }).filter((q) => !!q.question) : []
   const materials = Array.isArray(r.materials) ? r.materials.map((m: unknown) => {
@@ -120,6 +140,7 @@ export function sanitizeCetExamRow(raw: unknown, packId: string, dataVersion: st
     materials,
     questions,
     audioUrl: typeof r.audioUrl === 'string' ? r.audioUrl : '',
+    ...(validAudioId(r.audioId) ? { audioId: validAudioId(r.audioId) } : {}),
     packId,
     dataVersion,
     importedAt: Date.now(),
@@ -160,6 +181,139 @@ export const mockCetExamPackService: CetExamPackService = {
   async listDownloaded() { return [] },
 }
 
+export interface CetAudioDownloadSummary {
+  downloaded: number
+  skipped: number
+  failed: number
+  bytes: number
+  message?: string
+}
+
+/** 校验单个音频单元并转成 Blob 记录；sha256 不一致直接拒绝落库 */
+async function fetchAudioRecord(unit: CetAudioUnit, packId: string, signal?: AbortSignal): Promise<CetAudioBlobRecord> {
+  const url = audioResourceUrl(unit)
+  if (!url) throw new Error(`音频资源路径非法：${unit.audioId}`)
+  const { bytes } = await fetcher()(url, { signal })
+  if (typeof unit.sha256 === 'string' && unit.sha256 && await hasher()(bytes) !== unit.sha256) {
+    throw new Error(`音频校验失败：${unit.audioId}`)
+  }
+  const mimeType = typeof unit.mimeType === 'string' && /^audio\//.test(unit.mimeType) ? unit.mimeType : 'audio/mp4'
+  return {
+    audioId: unit.audioId,
+    blobData: new Blob([toBuffer(bytes)], { type: mimeType }),
+    mimeType,
+    packId,
+    bytes: bytes.length,
+    sha256: unit.sha256,
+    updatedAt: Date.now(),
+  }
+}
+
+/** 单段音频约 11MB：受限并发 2，避免无脑 Promise.all 在移动端一次驻留数百 MB */
+const AUDIO_CONCURRENCY = 2
+
+/** 批量确保音频已落库；单个失败只计数，不影响题目包 */
+export async function downloadCetAudioUnits(
+  units: CetAudioUnit[],
+  packId: string,
+  signal?: AbortSignal,
+  onProgress?: (done: number, total: number, bytes: number) => void,
+): Promise<CetAudioDownloadSummary> {
+  const out: CetAudioDownloadSummary = { downloaded: 0, skipped: 0, failed: 0, bytes: 0 }
+  if (!Array.isArray(units) || !units.length) return out
+  let done = 0
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      if (signal?.aborted) { const err = new Error('已暂停'); err.name = 'AbortError'; throw err }
+      const index = cursor++
+      if (index >= units.length) return
+      const unit = units[index]
+      try {
+        if (await getCetAudioBlob(unit.audioId)) { out.skipped += 1; continue }
+        const rec = await fetchAudioRecord(unit, packId, signal)
+        if (!await putCetAudioBlobs([rec])) throw new Error('写入音频表失败')
+        out.downloaded += 1
+        out.bytes += rec.bytes
+      } catch {
+        out.failed += 1
+      }
+      done += 1
+      onProgress?.(done, units.length, out.bytes)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(AUDIO_CONCURRENCY, units.length) }, () => worker()))
+  out.message = out.failed
+    ? `${out.failed} 段音频下载失败，可重新下载真题包补全`
+    : out.downloaded ? `已下载 ${out.downloaded} 段听力音频` : '听力音频已在本地'
+  return out
+}
+
+export interface CetAudioProgress {
+  audioId: string
+  status: 'downloading' | 'ready' | 'error'
+  bytesDownloaded: number
+  bytesTotal: number
+}
+
+/** 答题页按需下载入口：按 audioId 从清单定位唯一音频，已缓存则直接返回 true */
+export async function ensureCetAudio(
+  audioId: string,
+  opts?: { signal?: AbortSignal; onProgress?: (p: CetAudioProgress) => void },
+): Promise<boolean> {
+  if (!validAudioId(audioId)) return false
+  if (await getCetAudioBlob(audioId)) return true
+  const manifest = await listManifest()
+  if (!manifest) return false
+  for (const pack of manifest.packages) {
+    const unit = (pack.audioUnits ?? []).find((u) => u.audioId === audioId)
+    if (!unit) continue
+    const key = `audio:${audioId}`
+    const prev = controllers.get(key)
+    if (prev) prev.abort()
+    const controller = new AbortController()
+    controllers.set(key, controller)
+    opts?.onProgress?.({ audioId, status: 'downloading', bytesDownloaded: 0, bytesTotal: Number(unit.bytes) || 0 })
+    try {
+      const rec = await fetchAudioRecord(unit, pack.id, opts?.signal ?? controller.signal)
+      const ok = await putCetAudioBlobs([rec]) > 0
+      opts?.onProgress?.({ audioId, status: ok ? 'ready' : 'error', bytesDownloaded: rec.bytes, bytesTotal: Number(unit.bytes) || rec.bytes })
+      return ok
+    } catch {
+      opts?.onProgress?.({ audioId, status: 'error', bytesDownloaded: 0, bytesTotal: Number(unit.bytes) || 0 })
+      return false
+    } finally {
+      controllers.delete(key)
+    }
+  }
+  return false
+}
+
+/** 包内音频补齐：跳过已缓存段，只下缺失段；进度以「正在下载听力音频（X/Y）」上报 */
+async function ensurePackAudio(
+  item: CetExamManifestItem,
+  packId: string,
+  controller: AbortController,
+  report: (status: CetExamProgress['status'], extra?: Partial<CetExamProgress>) => void,
+): Promise<CetAudioDownloadSummary> {
+  const units = item.audioUnits ?? []
+  const pending: CetAudioUnit[] = []
+  for (const unit of units) {
+    if (!await getCetAudioBlob(unit.audioId)) pending.push(unit)
+  }
+  if (!pending.length) return { downloaded: 0, skipped: units.length, failed: 0, bytes: 0, message: '听力音频已在本地' }
+  const totalBytes = pending.reduce((s, u) => s + (Number(u.bytes) || 0), 0)
+  return await downloadCetAudioUnits(pending, packId, controller.signal, (done, total, bytes) => {
+    report('downloading-audio', {
+      audioDone: done,
+      audioTotal: total,
+      audioBytesDownloaded: bytes,
+      audioBytesTotal: totalBytes,
+      message: `正在下载听力音频（${done}/${total}）`,
+    })
+  })
+}
+
 const realService: CetExamPackService = {
   async listAvailable() {
     const m = await listManifest()
@@ -170,6 +324,7 @@ const realService: CetExamPackService = {
       opts?.onProgress?.({ packId, status, bytesDownloaded: 0, bytesTotal: 0, recordsWritten: 0, ...extra })
     }
     report('checking')
+    let controller: AbortController | null = null
     try {
       const manifest = await listManifest()
       if (!manifest) return { ok: false, packId, code: 'NETWORK', recordsWritten: 0, message: '真题包清单读取失败' }
@@ -177,16 +332,21 @@ const realService: CetExamPackService = {
       if (!item) return { ok: false, packId, code: 'NETWORK', recordsWritten: 0, message: '清单里没有这个真题包' }
       const existing = await getCetExamPack(packId)
       if (existing?.status === 'ready' && existing.sha256 === item.sha256) {
-        report('ready', { bytesTotal: item.bytes, bytesDownloaded: item.bytes })
-        return { ok: true, packId, code: 'OK', recordsWritten: existing.recordCount }
+        /* 旧版本已下过文本：重新下载时静默补齐缺失音频，不再让用户手动选择文件 */
+        controller = new AbortController()
+        controllers.set(packId, controller)
+        const audio = await ensurePackAudio(item, packId, controller, report)
+        const total = item.audioUnits?.length ?? 0
+        report('ready', {
+          bytesTotal: item.bytes, bytesDownloaded: item.bytes,
+          audioDone: total, audioTotal: total, message: audio.message,
+        })
+        return { ok: true, packId, code: 'OK', recordsWritten: existing.recordCount, message: audio.message }
       }
-      const controller = new AbortController()
+      controller = new AbortController()
       controllers.set(packId, controller)
-      let bytes: Uint8Array
-      try {
-        const res = await fetcher()(`${PACK_DIR}${item.file}`, { signal: controller.signal })
-        bytes = res.bytes
-      } finally { controllers.delete(packId) }
+      const res = await fetcher()(`${PACK_DIR}${item.file}`, { signal: controller.signal })
+      const bytes: Uint8Array = res.bytes
       report('downloading', { bytesDownloaded: bytes.length, bytesTotal: item.bytes })
       if (await hasher()(bytes) !== item.sha256) {
         report('error', { message: '压缩包校验失败' })
@@ -209,9 +369,23 @@ const realService: CetExamPackService = {
       report('writing', { recordsWritten: rows.length, bytesDownloaded: bytes.length, bytesTotal: item.bytes })
       const written = await putCetExamSets(rows)
       if (!written) throw new Error('写入本地存储失败')
+      /* 文本 + 音频一次性静默下完；单段音频失败只提示，不回滚已写好的题目包 */
+      let audioMessage = ''
+      try {
+        const audio = await ensurePackAudio(item, packId, controller!, report)
+        audioMessage = audio.message ?? ''
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') throw err
+        audioMessage = '听力音频下载失败，可重新下载真题包补全'
+      }
       await putCetExamPack({ ...item, status: 'ready', downloadedAt: Date.now(), dataVersion: manifest.generatedAt })
-      report('ready', { recordsWritten: written, bytesDownloaded: bytes.length, bytesTotal: item.bytes })
-      return { ok: true, packId, code: 'OK', recordsWritten: written }
+      const total = item.audioUnits?.length ?? 0
+      report('ready', {
+        recordsWritten: written, bytesDownloaded: bytes.length, bytesTotal: item.bytes,
+        audioDone: total, audioTotal: total,
+        message: audioMessage ? `真题已就绪 · ${audioMessage}` : '真题已就绪',
+      })
+      return { ok: true, packId, code: 'OK', recordsWritten: written, message: audioMessage }
     } catch (err) {
       const aborted = (err as Error)?.name === 'AbortError'
       report(aborted ? 'aborted' : 'error', { message: (err as Error).message })
@@ -220,6 +394,8 @@ const realService: CetExamPackService = {
         code: aborted ? 'ABORTED' : 'NETWORK',
         message: aborted ? '已暂停下载' : `下载失败：${(err as Error).message}`,
       }
+    } finally {
+      if (controller) controllers.delete(packId)
     }
   },
   pause(packId) { pauseCetExamDownload(packId) },
@@ -256,3 +432,5 @@ export function configureCetExamPacks(enabled: boolean): void {
 }
 configureCetExamPacks(true)
 export { realService as cetExamPackService }
+/** 测试注入：冒烟里让服务与内存真题库指向同一后端 */
+export { setCetExamBackend, createMemoryCetExamBackend } from '../lib/cetExamDb'

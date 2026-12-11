@@ -1428,3 +1428,153 @@ button.settings-row:active { background: #f4f6fa; }
   .rv-entry { transition: none; }
   .rv-entry:active { transform: none; }
 }
+
+/* ============================================================
+   CET 真题答题页：底部悬浮操作栏
+   常驻全局 TabBar 上方，毛玻璃 + 轻阴影，安全区由 env() 兜底。
+   不新增底栏项（role=toolbar），不写任何 localStorage 键。
+   ============================================================ */
+.cet-action-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(90px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 38;
+  width: min(94vw, 600px);
+  box-sizing: border-box;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 16px 40px -16px rgba(38, 62, 130, 0.38), 0 2px 8px -2px rgba(38, 62, 130, 0.12);
+  animation: cet-bar-in 220ms ease-out;
+}
+.cet-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cet-bar-counter {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 800;
+  color: #1c2440;
+}
+.cet-bar-play {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: #3b6bf4;
+  color: #fff;
+  cursor: pointer;
+}
+.cet-bar-play:disabled { opacity: 0.5; cursor: default; }
+.cet-bar-pause-glyph { display: inline-flex; gap: 3px; }
+.cet-bar-pause-glyph i { display: block; width: 3px; height: 14px; border-radius: 2px; background: currentColor; }
+.cet-bar-progress {
+  position: relative;
+  flex: 1;
+  height: 8px;
+  border-radius: 6px;
+  background: rgba(59, 107, 244, 0.14);
+  cursor: pointer;
+  overflow: hidden;
+}
+.cet-bar-progress:focus-visible { outline: 2px solid #3b6bf4; outline-offset: 2px; }
+.cet-bar-progress-fill { height: 100%; border-radius: 6px; background: #3b6bf4; transition: width 120ms linear; }
+.cet-bar-time { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: #6b7290; font-variant-numeric: tabular-nums; }
+.cet-bar-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.cet-bar-rates { display: inline-flex; gap: 4px; }
+.cet-bar-rate {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid #dfe4f2;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  color: #6b7290;
+  cursor: pointer;
+}
+.cet-bar-rate.is-active { border-color: #3b6bf4; background: rgba(59, 107, 244, 0.1); color: #3b6bf4; }
+.cet-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  border-top: 1px solid rgba(35, 48, 90, 0.08);
+  padding-top: 6px;
+}
+.cet-bar-hint { flex: 1; min-width: 0; font-size: 10px; line-height: 1.3; color: #8a90a0; }
+.cet-bar-error { color: #d94a3d; }
+.cet-bar-nav {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #dfe4f2;
+  border-radius: 11px;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  color: #3b6bf4;
+  cursor: pointer;
+}
+.cet-bar-nav--primary { border-color: #3b6bf4; background: #3b6bf4; color: #fff; }
+.cet-bar-nav:disabled { opacity: 0.45; cursor: default; }
+.cet-bar-fold {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 11px;
+  background: rgba(59, 107, 244, 0.08);
+  color: #3b6bf4;
+  cursor: pointer;
+}
+.cet-action-bar--collapsed {
+  left: auto;
+  right: 14px;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  width: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.cet-bar-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 50%;
+  background: rgba(59, 107, 244, 0.94);
+  color: #fff;
+  box-shadow: 0 12px 28px -10px rgba(38, 62, 130, 0.5);
+  cursor: pointer;
+}
+@keyframes cet-bar-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cet-action-bar { animation: none; }
+  .cet-bar-progress-fill { transition: none; }
+}

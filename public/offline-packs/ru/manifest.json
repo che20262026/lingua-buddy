@@ -1,7 +1,7 @@
 {
   "kind": "openrussian",
   "manifestVersion": 1,
-  "generatedAt": "2026-12-08T14:20:20.350Z",
+  "generatedAt": "2026-12-10T12:20:33.261Z",
   "encoding": "JSONL + gzip (one LexiconEntry per line)",
   "maxPackBytes": 2097152,
   "source": {

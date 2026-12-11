@@ -18,7 +18,7 @@
 | 7 | Supabase Auth + Database | 云同步（可选） | `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` | 未配置 → 云同步入口隐藏；网络失败 → 横幅显示错误；本地数据始终是唯一真相 | 首页横幅 / 设置账号卡 |
 | 8 | YouTube（含 nocookie） | 文化视频嵌入播放 | 免费 | iframe 加载失败 / 无 videoId → 海报 + 标题降级卡，不显示空白播放器 | 播放器占位 |
 | 9 | TED / embed.ted.com | 文化视频备用源 | 免费 | 同上 | 同上 |
-| 10 | 静态资源 CDN（离线包 / manifest） | 词库包、CET 真题包下载 | 免费 | 下载失败 → 结构化失败原因 + 重试；已下载的包继续可用；词场回退内置种子词 | 下载按钮状态 |
+| 10 | 静态资源 CDN（离线包 / manifest / CET 听力音频） | 词库包、CET 真题包、随包全量音频下载 | 免费 | 文本失败 → 结构化失败原因 + 重试；音频失败 → 题目照常可做，提示「音频缺失，请重新下载真题包」；已缓存音频断网可听，无任何文件选择入口 | 下载进度（X/Y）/ 悬浮栏提示 |
 | 11 | GitHub Actions（每日同步） | 文化视频列表定时更新 | 免费额度 | 同步失败 → 沿用上一版种子列表，前端健康度面板标注 | 设置页健康度 |
 | 12 | PWA Service Worker | 离线缓存 / 更新提示 | 免费 | 注册失败 → 纯在线使用；发现新版本只提示「下次导航生效」，**绝不自动刷新** | 更新提示条 |
 
@@ -51,6 +51,7 @@
 - **视频音轨提取** `videoAudio.ts`：`finally` 清进度 interval + watchTimer，断开 source/processor/gain，关闭 AudioContext，revoke objectURL。
 - **PWA 更新检查** `updateChecker.ts`：`startUpdateChecks()` 返回清理函数，清 interval + 三个事件监听。
 - **朗读** `useSpeech` / `useFatFishVoice`：卸载 cancel 当前 session、stop 全部朗读；TTS 音频 `stopTtsAudio()` 暂停并 revoke URL。
+- **CET 听力播放器** `useAudioPlayer`：换源 / 切题 / 卸载统一 `release()`（pause → removeAttribute('src') → load() → revokeObjectURL），`audioReqRef` 守卫异步回写旧题；音频 Blob 存 `cet_audio_blobs`，删包级联清理。
 - **AbortController** `useAbortableRequest`：卸载 abort 最后一次请求；新请求先取消上一次。
 - **耳机** `useVoiceDictation` / `speech.ts`：卸载 `cancel()` 释放麦克风、清 handle。
 - **云同步** `useSyncData`：会话订阅是应用级单例（设计如此，不随组件卸载），防抖 timer 有 cleanup。
@@ -75,18 +76,19 @@
 此前设置页只有「清空」没有「导出」，新增数据完全无法迁移。现由 `src/lib/dataBackup.ts` + `DataBackupSettings.tsx` 覆盖：
 
 - **localStorage 31 键**：`storage.ts` 的 `KEYS` 全量，逐键原样保存字符串。
-- **IndexedDB 6 库 11 表**：
+- **IndexedDB 6 库 12 表**：
 
 | 库 | 表 | 内容 |
 |----|----|------|
 | `lingua_buddy_store` | `library_books` / `culture_media` | 书籍全文、文化长文 |
 | `lingua_freetalk_store` | `free_talk_memory` | 鱼的记忆 |
 | `lingua_cet_exam_store` | `cet_exam_sets` / `cet_exam_packs` / `cet_exam_progress` | CET 真题 / 包 / 进度 |
+| `lingua_cet_exam_store` | `cet_audio_blobs`（`skipContent`） | 听力音频 Blob；**列入清单但不导出二进制**，换设备后按需重下 |
 | `lingua_offline_store` | `offline_packs` / `lexicon_entries` / `offline_pack_chunks` | 离线词库包 |
 | `lingua_query_store` | `dict_packs` | 离线词典 |
 | `lingua_vision_store` | `vision_cache` | OCR 缓存 |
 
-- 结构：`{format, version, exportedAt, appVersion, localStorage, indexedDB, warnings, counts}`。
+- 结构：`{format, version, exportedAt, appVersion, localStorage, indexedDB, warnings, skipped, counts}`。
 - 单表失败只进 `warnings`，不阻断其余导出；下载被拦明确提示，绝不假装成功。
 - **新增库 / 表时**：必须同步 `BACKUP_STORES` 常量（冒烟逐项核对）。本功能不新增 localStorage 键、不碰 XP。
 

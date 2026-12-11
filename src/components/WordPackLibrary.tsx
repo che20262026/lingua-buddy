@@ -16,8 +16,13 @@ import {
 import { Chip, Icon, ProgressBar } from './ui'
 
 const BAND_NOTE = '按欧洲语言共同参考框架 A1–C2 分级，覆盖听到 / 读到的高频词。'
+const RU_NOTE = 'OpenRussian 全量词库：A1–C2 六个整级大包，合计 58,821 词（含变位），一次下载整级离线学习。'
 
-const packTitle = (p: PackManifestItem) => p.title || `${p.level} 词库`
+/** 旧版俄语小词包（仅 60 余词）：已下载过的用户提示升级，删除按 packId 精确级联，不影响新版大包 */
+const LEGACY_RU_PACK_IDS = new Set(['ru-a1', 'ru-a2', 'pack-ru_a1', 'pack-ru_a2'])
+
+const packTitle = (p: PackManifestItem) => p.title
+  || (p.kind === 'openrussian' ? `俄语 ${p.level} · OpenRussian 全量` : `${p.level} 词库`)
 const packSize = (p: PackManifestItem) => `${Math.max(1, Math.round(p.bytes / 1024))} KB`
 
 export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
@@ -56,8 +61,12 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
     const byBand = new Map<string, PackManifestItem[]>()
     for (const p of catalog) {
       if (p.lang !== lang) continue
-      // 旧词库升级下载界面已移除：即使 manifest 仍含 legacy 包，也绝不渲染
-      if ((p.kind || 'cefr') !== 'cefr') continue
+      // 旧词库升级下载界面已移除：legacy 包绝不渲染
+      // 俄语词库中心展示 OpenRussian 全量大包（kind=openrussian），不再只留旧的 60 词小包
+      const kind = p.kind || 'cefr'
+      if (kind === 'legacy') continue
+      if (lang === 'ru' && kind !== 'openrussian') continue
+      if (lang === 'en' && kind !== 'cefr') continue
       const list = byBand.get('CEFR') || []
       list.push(p)
       byBand.set('CEFR', list)
@@ -71,6 +80,12 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
   const readyIds = useMemo(
     () => new Set(downloaded.filter((p) => p.status === 'ready').map((p) => p.id)),
     [downloaded],
+  )
+
+  /** 旧版小包升级提示：检测用户此前下载过的 ru-a1/ru-a2 等小包，提示删除后换大包 */
+  const legacyRuDownloaded = useMemo(
+    () => (lang === 'ru' ? downloaded.filter((p) => p.status === 'ready' && LEGACY_RU_PACK_IDS.has(p.id)) : []),
+    [downloaded, lang],
   )
 
   const doDownload = async (p: PackManifestItem) => {
@@ -136,6 +151,14 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
         </p>
       )}
 
+      {legacyRuDownloaded.length > 0 && (
+        <div data-testid="wordpack-legacy-notice" role="status"
+          className="mt-3 rounded-2xl border border-sun-200 bg-sun-50 px-3 py-2.5 text-[11px] leading-relaxed text-[#8a5b08]">
+          <span className="font-bold">检测到旧版俄语小词包（每包仅 60 余词）：</span>
+          下方 OpenRussian 大包（合计 58,821 词）已上线。点旧包旁的删除按钮即可安全移除，不会误删新包数据。
+        </div>
+      )}
+
       <div className="mt-3 space-y-4">
         {groups.map(({ band, list }) => (
           <div key={band} data-testid={`wordpack-group-${band}`}>
@@ -143,7 +166,7 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
               <h3 className="text-[13px] font-black text-ink">CEFR 整级扩展包</h3>
               <Chip tone="slate" className="!px-2 !py-0.5 !text-[10px]">{list.length} 包</Chip>
             </div>
-            <p className="mt-0.5 text-[10px] leading-relaxed text-muted">{BAND_NOTE}</p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-muted">{lang === 'ru' ? RU_NOTE : BAND_NOTE}</p>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               {list.map((p) => {
                 const ready = readyIds.has(p.id)

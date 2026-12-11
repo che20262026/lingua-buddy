@@ -77,7 +77,7 @@ export function FreeTalk() {
   const bottomRef = useRef<HTMLDivElement>(null)
   /** 上一句用户输入，供「重试」复用 */
   const lastInputRef = useRef('')
-  /** [语音直发] 只有点这个按钮才自动发；原麦克风永远只转文字 */
+  /** [语音直发] 唯一的录音按钮：录完转写后自动发送一轮，不再有「只转文字」的旧按钮 */
   const autoSendRef = useRef(false)
   const lastCaptureRef = useRef<VoiceDictationCapture | null>(null)
   const statsPromiseRef = useRef<Promise<FreeTalkAudioStats> | null>(null)
@@ -143,6 +143,10 @@ export function FreeTalk() {
       void (async () => {
         const stats = statsPromiseRef.current ? await statsPromiseRef.current : normalizeAudioStats(null)
         statsPromiseRef.current = null
+        /* 识别通道的 onResult → onSettled 是同步的：先让出一帧，
+           等 hook 的 setListening(false) 完成重渲染，否则 send 的「听写中禁发」守卫
+           会拿到过期闭包，把浏览器识别通道的转写结果误拦下来（降级通道有 ASR await 不会踩到）。 */
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
         sendRef.current(capture.transcript, stats)
       })()
     },
@@ -622,21 +626,8 @@ export function FreeTalk() {
             data-testid="freetalk-input"
             className="field en-text max-h-28 min-h-[52px] flex-1 resize-none !py-2.5 text-sm"
           />
-          {/* [语音输入] 手动模式：点击开始录音（变色+波形），再点一次停止并提交 */}
-          <button type="button" onClick={dictation.toggle}
-            data-testid="freetalk-mic"
-            aria-label={dictation.recording || dictation.listening ? '录音中，点击停止并提交' : '点击开始录音'}
-            aria-pressed={dictation.listening || dictation.recording}
-            className={cn(
-              'flex h-[52px] w-[44px] shrink-0 items-center justify-center rounded-2xl border-2 transition',
-              dictation.listening || dictation.recording
-                ? 'ff-mic-live border-transparent text-white'
-                : 'border-white/80 bg-white/85 text-muted hover:text-ink',
-            )}
-            style={dictation.listening || dictation.recording ? { background: character.theme.accent } : undefined}>
-            <Icon name="mic" size={19} />
-          </button>
-          {/* [语音直发] 独立按钮：录音→转写→自动发一轮；原麦克风仍只转文字供核对 */}
+          {/* [语音直发] 唯一录音按钮：点击启停；录完转写→自动发送一轮→后台算语速/停顿友好建议。
+              旧的「仅语音转文字」按钮已彻底删除，输入框区只保留这一个录音入口。 */}
           <button type="button"
             onClick={() => {
               if (dictation.listening || dictation.recording) {
@@ -650,7 +641,14 @@ export function FreeTalk() {
             }}
             data-testid="freetalk-voice-send"
             aria-label={dictation.listening || dictation.recording ? '录音中，点击停止并直接发送' : '点击录音，说完自动转成文字发送'}
-            className="flex h-[52px] shrink-0 items-center gap-1 rounded-2xl border-2 border-white/80 bg-white/85 px-2.5 text-[11px] font-bold text-muted transition hover:text-ink">
+            aria-pressed={dictation.listening || dictation.recording}
+            className={cn(
+              'flex h-[52px] min-w-[52px] shrink-0 items-center justify-center gap-1 rounded-2xl border-2 px-2.5 text-[11px] font-bold transition',
+              dictation.listening || dictation.recording
+                ? 'ff-mic-live border-transparent text-white'
+                : 'border-white/80 bg-white/85 text-muted hover:text-ink',
+            )}
+            style={dictation.listening || dictation.recording ? { background: character.theme.accent } : undefined}>
             <Icon name="mic" size={16} />语音直发
           </button>
           <button type="button" onClick={() => void send()} disabled={sending || summarizing || dictation.listening || dictation.recording || !text.trim()}
@@ -665,11 +663,11 @@ export function FreeTalk() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 flex-1 text-[10px] leading-tight text-muted">
             {dictation.recording
-              ? '录音中，请读完点击麦克风停止。'
+              ? '录音中，请读完点击语音直发按钮停止并发送。'
               : dictation.listening
-              ? '录音中，请读完点击麦克风停止；停顿不会自动结束。'
+              ? '录音中，请读完点击语音直发按钮停止并发送；停顿不会自动结束。'
               : summary ? '已经收尾啦，可以点「再来一轮」重新开聊。'
-                : '点麦克风开始录音，读完再点一次停止并转成文字。'}
+                : '点「语音直发」开始录音，说完再点一次停止，自动转成文字并附上友好建议。'}
           </p>
           <div className="flex shrink-0 items-center gap-2">
             {/* [Desktop Pet] 碍事就收起来；纯会话态，不写 localStorage */}
