@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { dueWords, wordLabStats } from '../lib/wordScheduler'
-import { remainingQuota, startWordSession, SESSION_SIZE } from '../lib/wordLabFlow'
+import { remainingQuota, startWordSession, startCustomBookSession, SESSION_SIZE } from '../lib/wordLabFlow'
 import { DECK_IDS, DECK_META, firstShard } from '../data/wordDecks'
 import { installOfflineWordSource } from '../services/wordSourceProvider'
 import { Card, Chip, EmptyState, Icon, ProgressRing, SectionTitle } from '../components/ui'
@@ -57,7 +57,15 @@ export function WordLabHome() {
     ? Object.values(data.wordProgress.words).filter((p) => p.deckId === activeDeck).length
     : 0
 
-  const begin = async (deckId: DeckId) => { await startWordSession(app, deckId) }
+  /** [自定义词库·阶段 4] 设为当前自定义库时，首页「学新词」优先从该库起场；否则走原内置/包链路 */
+  const begin = async (deckId: DeckId) => {
+    const customBookId = data.deckSelection.customBookId
+    if (customBookId) {
+      await startCustomBookSession(app, { id: customBookId })
+      return
+    }
+    await startWordSession(app, deckId)
+  }
 
   // 粗进度条：当前词书总进度（已学 / 总词数），与参考图「已学习 1390/2200」同构
   const learnedToday = data.wordDailyQuota.newWordsLearned

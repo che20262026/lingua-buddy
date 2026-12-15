@@ -4,11 +4,16 @@
 
 import type { PersistedData } from '../types'
 import type { AppContextValue } from '../store/useAppStore'
-import { firstShard, findWord, DECK_META } from '../data/wordDecks'
+import { firstShard, findWord, DECK_META, getDeckExtraWords, setDeckExtraWords } from '../data/wordDecks'
 import { getNextWords } from '../services/wordCurator'
 import {
   installOfflineWordSource, queryLexiconPrefix, lexiconToWordEntry, levelToDeckId,
 } from '../services/wordSourceProvider'
+import type { CustomWord, CustomWordbook } from '../lib/customWordDb'
+import { listCustomWords } from '../lib/customWordDb'
+import {
+  customWordDeckId, customWordToWordEntry, isLearnableCustomWord,
+} from '../services/customWordSource'
 import { advanceProgress, initProgress } from './wordScheduler'
 import { todayKey } from './storage'
 import { uid } from './utils'
@@ -19,6 +24,9 @@ import { MAX_DAILY_LIMIT } from '../wordLabTypes'
 export {
   setOfflinePackBackend, createMemoryOfflineBackend, uninstallOfflineWordSource,
 } from '../services/wordSourceProvider'
+export {
+  setCustomWordBackend, createMemoryCustomBackend, clearCustomWords,
+} from '../services/customWordSource'
 
 /** S0：今日剩余新词额度（跨天自动视为满额；负数按 0 处理） */
 export function remainingQuota(quota: WordDailyQuota): number {
@@ -111,6 +119,67 @@ export async function startPackSession(
     deckId,
     startedAt: Date.now(),
     words: words.map((w) => w.word.toLowerCase()),
+    index: 0,
+    step: 'guess',
+    records: [],
+  }
+  app.update((prev) => ({
+    ...prev,
+    deckSelection: { activeDeckId: deckId, pickedAt: Date.now() },
+    wordSessionDraft: draft,
+  }))
+  app.navigate('wordSession')
+}
+
+/**
+ * [自定义词库 · 阶段 4 → 词场] 起一场「自定义词库」会话。
+ * ------------------------------------------------------------------
+ * - 只从该 book 的 IndexedDB 词条取词（有释义、未学过），走与内置/包完全相同的
+ *   五步状态机 / S0 额度 / SM-2 / XP 幂等，draft 结构一字不改；
+ * - 自定义库可能混语言，按入选词各自的 lang/level 映射到现有 deckId（不扩 DeckId），
+ *   用首词的 deckId 作为本场 deckId；
+ * - 先把本场词注入 firstShard，保证 S4 结算 lookupInDeck 命中、initProgress 写入
+ *   source='custom:<bookId>' → 阶段 3 精确清理可用。
+ */
+export async function startCustomBookSession(
+  app: Pick<AppContextValue, 'data' | 'update' | 'navigate' | 'notify'>,
+  book: Pick<CustomWordbook, 'id'>,
+): Promise<void> {
+  const remaining = remainingQuota(app.data.wordDailyQuota)
+  if (remaining <= 0) {
+    app.notify('今日新词额度已用完，明天再来；现在可以复习到期词')
+    return
+  }
+  const learned = new Set(Object.keys(app.data.wordProgress.words))
+  const seen = new Set<string>()
+  const picked: CustomWord[] = []
+  const entries = await listCustomWords(book.id)
+  for (const w of entries) {
+    if (!isLearnableCustomWord(w)) continue
+    const key = w.lemmaNormalized.toLowerCase()
+    if (learned.has(key) || seen.has(key)) continue
+    seen.add(key)
+    picked.push(w)
+    if (picked.length >= Math.min(SESSION_SIZE, remaining)) break
+  }
+  if (!picked.length) {
+    app.notify('这个词库暂时没有可学的词条（先补全释义或换个词库）')
+    return
+  }
+  // 装词源（包 + 全部自定义词），保证 lookupInDeck / buildChoices 都能看到
+  await installOfflineWordSource()
+  // 把本场词按各自 deckId 映射并注入（去重、避免覆盖内置）
+  for (const w of picked) {
+    const deckId = customWordDeckId(w)
+    const entry = customWordToWordEntry(w, deckId)
+    const extra = getDeckExtraWords(deckId)
+    if (!extra.some((x) => x.word === entry.word)) setDeckExtraWords(deckId, [...extra, entry])
+  }
+  const deckId = customWordDeckId(picked[0])
+  const draft: WordSessionDraft = {
+    deckId,
+    startedAt: Date.now(),
+    words: picked.map((w) => w.lemmaNormalized.toLowerCase()),
     index: 0,
     step: 'guess',
     records: [],

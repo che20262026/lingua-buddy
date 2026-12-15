@@ -43,6 +43,7 @@ const { invokeEvaluate } = await import('./netlify/functions/evaluate.ts')
 const { invokeFreetalk } = await import('./netlify/functions/freetalk.ts')
 const { invokeTranscribe } = await import('./netlify/functions/transcribe.ts')
 const { invokeTts } = await import('./netlify/functions/tts.ts')
+const { invokeCustomDict } = await import('./netlify/functions/customdict.ts')
 /** 人设表：假上游要用它给自由对话生成「还是那条鱼」的回复 */
 const { FAT_FISH_CHARACTERS } = await import('./src/data/fatFishCharacters.ts')
 
@@ -88,6 +89,26 @@ const CANNED_FREETALK_SUMMARY = JSON.stringify({
 })
 
 /**
+ * 假上游的「自定义词库补全」：从 user 消息的词形数组生成严格 JSON 数组。
+ * 字段形状与生产 CustomDictItem 一致，零真 Key 也能验证「批量补全→入库」全链路。
+ */
+function fakeCustomDictItems(userContent: string, lang: 'en' | 'ru'): string {
+  let lemmas: string[] = []
+  try { lemmas = JSON.parse(userContent) as string[] } catch { /* 空数组兜底 */ }
+  const items = (Array.isArray(lemmas) ? lemmas : []).slice(0, 30).map((lemma) => ({
+    lemma,
+    lang,
+    pos: 'n',
+    ipaOrStress: lang === 'ru' ? lemma : `/${lemma}/`,
+    senses: [{ def: `【演示释义】${lemma}`, examples: [] }],
+    level: 'B1',
+    tags: ['演示'],
+    media: { id: 'emoji:📖', hasIllustration: false },
+  }))
+  return JSON.stringify(items)
+}
+
+/**
  * 假上游的自由对话回复：从 System Prompt 里读出角色名，
  * 再用**该角色的语气词**拼一句——这样连假上游也不会让人设串味。
  */
@@ -123,7 +144,7 @@ app.get('/api/health', (_req, res) => {
     port: PORT,
     configured: Boolean(String(process.env.LLM_API_KEY || '').trim()),
     mockUpstream: useMockUpstream,
-    endpoints: ['/api/health', '/.netlify/functions/chat', '/.netlify/functions/evaluate', '/.netlify/functions/freetalk', '/.netlify/functions/transcribe', '/.netlify/functions/tts', '/api/chat (legacy)'],
+    endpoints: ['/api/health', '/.netlify/functions/chat', '/.netlify/functions/evaluate', '/.netlify/functions/freetalk', '/.netlify/functions/transcribe', '/.netlify/functions/tts', '/.netlify/functions/customdict', '/api/chat (legacy)'],
   })
 })
 
@@ -136,16 +157,20 @@ if (useMockUpstream) {
   })
 
   app.post('/mock/v1/chat/completions', (req, res) => {
-    /* 三条业务线共用同一个假上游端点，靠请求内容区分：
-       ① 评测：user 消息里带 targetWord → 返回「考官 JSON」；
-       ② 自由对话：System Prompt 里带 [TASK:chat] / [TASK:summary] 标记；
-       ③ 对话：其余情况返回对话 DirectorOutput。 */
+    /* 四条业务线共用同一个假上游端点，靠请求内容区分：
+       ① 自定义词库补全：System Prompt 带 [TASK:custom_dict] → 按 user 词形数组生成 JSON；
+       ② 评测：user 消息里带 targetWord → 返回「考官 JSON」；
+       ③ 自由对话：System Prompt 里带 [TASK:chat] / [TASK:summary] 标记；
+       ④ 对话：其余情况返回对话 DirectorOutput。 */
     const system = String(req.body?.messages?.[0]?.content || '')
-    const content = system.includes('[TASK:summary]')
-      ? CANNED_FREETALK_SUMMARY
-      : system.includes('[TASK:chat]')
-        ? fakeFreetalkReply(system)
-        : (isJudgeRequest(req.body) ? CANNED_JUDGE : CANNED)
+    const userContent = String(req.body?.messages?.[1]?.content || '')
+    const content = system.includes('[TASK:custom_dict]')
+      ? fakeCustomDictItems(userContent, system.includes('"lang":"ru"') ? 'ru' : 'en')
+      : system.includes('[TASK:summary]')
+        ? CANNED_FREETALK_SUMMARY
+        : system.includes('[TASK:chat]')
+          ? fakeFreetalkReply(system)
+          : (isJudgeRequest(req.body) ? CANNED_JUDGE : CANNED)
     const stream = req.body?.stream === true
     if (stream) {
       res.setHeader('Content-Type', 'text/event-stream')
@@ -307,10 +332,35 @@ app.all(['/.netlify/functions/tts'], async (req, res) => {
   }
 })
 
+/**
+ * [自定义词库补全] 第六个函数端点：复用 netlify/functions/customdict.ts 的 invokeCustomDict。
+ * 独立 custom_dict: 桶；--mock 模式无需注入假上游（invokeCustomDict 在无 Key 时已回退本地演示），
+ * 真实上游模式下与生产走同一份补全逻辑。
+ */
+app.all(['/.netlify/functions/customdict'], async (req, res) => {
+  try {
+    const result = await invokeCustomDict({
+      method: req.method,
+      body: req.body,
+      headers: toClientHeaders(req),
+    })
+    res.status(result.statusCode)
+    for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value)
+    res.end(result.body)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (!res.headersSent) {
+      res.status(503).json({ ok: false, fallback: true, error: `本地后端异常：${message}` })
+    } else {
+      res.end()
+    }
+  }
+})
+
 app.use((_req, res) => {
   res.status(404).json({
     ok: false, fallback: true,
-    error: '未知接口；本地仅提供 /api/health、/.netlify/functions/chat、/.netlify/functions/evaluate、/.netlify/functions/freetalk、/.netlify/functions/transcribe、/.netlify/functions/tts 与 legacy /api/chat',
+    error: '未知接口；本地仅提供 /api/health、/.netlify/functions/chat、/.netlify/functions/evaluate、/.netlify/functions/freetalk、/.netlify/functions/transcribe、/.netlify/functions/tts、/.netlify/functions/customdict 与 legacy /api/chat',
   })
 })
 
@@ -337,6 +387,7 @@ const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/freetalk  （大肥鱼自由对话）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/transcribe  （语音转写 · DeepSeek ASR）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/tts  （大肥鱼音色 · Edge TTS）`)
+  console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/.netlify/functions/customdict  （自定义词库 AI 补全）`)
   console.log(`[LOCAL-SERVER]    http://localhost:${PORT}/api/chat  （legacy 兼容）`)
   console.log(`[LOCAL-SERVER] 模式: ${mode}`)
   console.log('[LOCAL-SERVER] Vite dev 的 /.netlify/functions 与 /api 已代理到 http://127.0.0.1:' + PORT)

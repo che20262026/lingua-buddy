@@ -5821,7 +5821,7 @@ window.__mountEB = (el, boom, onError) => {
   assert(nfServer.includes('function toClientHeaders(req: express.Request)')
     && nfServer.includes('headers[name] = Array.isArray(value) ? value[0] : value')
     && nfServer.includes('headers: toClientHeaders(req)')
-    && (nfServer.match(/headers: toClientHeaders\(req\)/g) || []).length === 4,
+    && (nfServer.match(/headers: toClientHeaders\(req\)/g) || []).length === 5,
   '本地 Express 把请求头归一化后透传给 invokeChat / invokeEvaluate / invokeFreetalk / invokeTranscribe，本地限流与线上同一套判定')
   const rlDirector = fs.readFileSync(path.join(root, 'src/services/dialogueDirector.ts'), 'utf8')
   const rlDialogue = fs.readFileSync(path.join(root, 'src/pages/Dialogue.tsx'), 'utf8')
@@ -8602,6 +8602,13 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   const wlHomeSrc = fs.readFileSync(path.join(root, 'src/pages/WordLabHome.tsx'), 'utf8')
   const wordPackLibSrc = fs.readFileSync(path.join(root, 'src/components/WordPackLibrary.tsx'), 'utf8')
   const deckPickerSrc = fs.readFileSync(path.join(root, 'src/pages/DeckPicker.tsx'), 'utf8')
+  const customWordLibSrc = fs.readFileSync(path.join(root, 'src/components/CustomWordbookLibrary.tsx'), 'utf8')
+  const customDbSrc = fs.readFileSync(path.join(root, 'src/lib/customWordDb.ts'), 'utf8')
+  const customSourceSrc = fs.readFileSync(path.join(root, 'src/services/customWordSource.ts'), 'utf8')
+  const wordSourceProviderSrc = fs.readFileSync(path.join(root, 'src/services/wordSourceProvider.ts'), 'utf8')
+  const wlSchedSrc2 = fs.readFileSync(path.join(root, 'src/lib/wordScheduler.ts'), 'utf8')
+  const wlFlowSrc2 = fs.readFileSync(path.join(root, 'src/lib/wordLabFlow.ts'), 'utf8')
+  const wlTypesSrc2 = fs.readFileSync(path.join(root, 'src/wordLabTypes.ts'), 'utf8')
 
   // 静态契约：独立分组不碰旧包、UI 入口、合规署名、nav 不增
   assert(offDictSrc2.includes('<PackedLexicon') && packedUiSrc.includes('data-testid="packed-lexicon"')
@@ -8621,11 +8628,438 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   '词场首页极简：只有今日进度 + 唯一当前词库卡 + 收拢入口，零平铺列表')
   assert(deckPickerSrc.includes('data-testid="deckcenter-tab-builtin"')
     && deckPickerSrc.includes('data-testid="deckcenter-tab-packs"')
+    && deckPickerSrc.includes('data-testid="deckcenter-tab-custom"')
     && !deckPickerSrc.includes('filter="legacy"')
     && !deckPickerSrc.includes('deckpack-migration')
     && deckPickerSrc.includes("<WordPackLibrary lang={showRussian ? 'ru' : 'en'} />")
+    && deckPickerSrc.includes("<CustomWordbookLibrary lang={showRussian ? 'ru' : 'en'} />")
     && deckPickerSrc.includes("role=\"toolbar\""),
-  '二级词库中心：双 Tab（内置词库 / 在线扩展），legacy 完整包模块已拔除，非 nav')
+  '二级词库中心：三 Tab（内置词库 / 在线扩展 / 自定义词库），legacy 完整包模块已拔除，非 nav')
+
+  /* ---- 自定义词库（阶段 1）：独立库静态契约 + 清洗纯函数 + 注入替身 CRUD ---- */
+  const customDb = await loadModule('src/lib/customWordDb.ts', 'customdb')
+  assert(customDb.CUSTOM_DB_NAME === 'lingua_custom_store' && customDb.CUSTOM_DB_VERSION === 1
+    && customDb.STORE_BOOKS === 'custom_wordbooks' && customDb.STORE_WORDS === 'custom_words'
+    && customDb.IDX_BOOK === 'byBook' && customDb.IDX_LEMMA_LANG === 'byLemmaLang'
+    && customDb.MAX_WORDS_PER_IMPORT === 100,
+  '自定义词库独立库：lingua_custom_store v1，两表 + byBook / byLemmaLang 索引，单次导入上限 100')
+  assert(!/localStorage|\bKEYS\b/.test(stripComments(customDbSrc))
+    && typeof customDb.createMemoryCustomBackend === 'function'
+    && typeof customDb.setCustomWordBackend === 'function'
+    && typeof customDb.clearCustomWords === 'function'
+    && storeSrc2.includes('clearCustomWords()'),
+  '自定义词库零 localStorage 键，内存降级 + 注入替身 + clear 全在，resetAll 覆盖清空')
+  assert(customWordLibSrc.includes('data-testid="custom-wordbook-library"')
+    && customWordLibSrc.includes('data-testid="custombook-new"')
+    && customWordLibSrc.includes('data-testid="custombook-manage"')
+    && customWordLibSrc.includes('data-testid="custombook-form"')
+    && customWordLibSrc.includes('data-testid="custombook-submit"')
+    && customWordLibSrc.includes('status: \'pending\'')
+    && customWordLibSrc.includes('source: `custom:${bookId}`')
+    && customWordLibSrc.includes('MAX_WORDS_PER_IMPORT')
+    && !customWordLibSrc.includes('<input type="file"'),
+  '自定义词库 UI：新建/管理入口 + 表单 + pending 降级标识 + custom:<bookId> 来源，零文件选择')
+  assert(customDb.detectLemmaLang('вода') === 'ru' && customDb.detectLemmaLang('resilience') === 'en'
+    && customDb.normalizeLemma('  Résumé  ') === 'résumé'
+    && customDb.parseLemmaInput('apple, banana；\ncherry  dog').length === 4
+    && customDb.parseLemmaInput('!!! @@@ ###').length === 0
+    && customDb.dedupeLemmas(['Apple', 'apple', 'BANANA'], 'en').join('|') === 'Apple|BANANA',
+  '运行时：清洗纯函数——分词/非法字符拦截/自动识别俄英/NFC 归一化/按 lemmaNormalized+lang 去重')
+  const cdbMem = customDb.createMemoryCustomBackend()
+  customDb.setCustomWordBackend(cdbMem)
+  const cbBook = { id: 'cb_test_1', name: '测试词库', lang: 'auto', createdAt: 1, updatedAt: 1, wordCount: 2, schemaVersion: 1 }
+  await customDb.putCustomBook(cbBook)
+  await customDb.putCustomWords([
+    { id: 'cb_test_1_w0', bookId: 'cb_test_1', lemma: 'resilience', lemmaNormalized: 'resilience', lang: 'en', pos: 'n', ipaOrStress: '', senses: [], level: 'B2', tags: [], status: 'pending', source: 'custom:cb_test_1', createdAt: 1, updatedAt: 1 },
+    { id: 'cb_test_1_w1', bookId: 'cb_test_1', lemma: 'вода', lemmaNormalized: 'вода', lang: 'ru', pos: 'n', ipaOrStress: 'во́да', senses: [], level: 'A1', tags: [], status: 'pending', source: 'custom:cb_test_1', createdAt: 1, updatedAt: 1 },
+  ])
+  assert((await customDb.getCustomBook('cb_test_1'))?.name === '测试词库'
+    && (await customDb.listCustomBooks()).length === 1
+    && (await customDb.listCustomWords('cb_test_1')).length === 2
+    && (await customDb.findCustomWord('вода', 'ru'))?.ipaOrStress === 'во́да',
+  '运行时：内存替身创建词库 + 批量写词条，按 bookId / lemmaNormalized+lang 命中，俄语重音保留')
+  await customDb.clearCustomWords()
+  assert((await customDb.listCustomBooks()).length === 0
+    && (await customDb.listCustomWords('cb_test_1')).length === 0,
+  '运行时：clearCustomWords 一并清空词库与词条两表')
+  customDb.setCustomWordBackend(null)
+
+  /* ============ 自定义词库 · 阶段 2：AI 补全服务 + custom_dict 限流桶 ============ */
+  const cwsSrc = fs.readFileSync(path.join(root, 'src/services/customWordbookService.ts'), 'utf8')
+  const cwsFnSrc = fs.readFileSync(path.join(root, 'netlify/functions/customdict.ts'), 'utf8')
+  const serverSrcPhase2 = fs.readFileSync(path.join(root, 'server.ts'), 'utf8')
+  const CD = await loadModule('netlify/functions/customdict.ts', 'customdict-fn')
+  const CWS = await loadModule('src/services/customWordbookService.ts', 'customword-svc')
+
+  // 静态契约：独立桶 + 严格 schema + 分批串行 + Mock 标识 + 本地联调
+  assert(cwsFnSrc.includes('checkRateLimit(`custom_dict:${clientIp(req.headers)}`')
+    && cwsFnSrc.includes('CUSTOM_DICT_RATE_LIMIT_MESSAGE')
+    && cwsFnSrc.includes('Retry-After')
+    && cwsFnSrc.includes("scope: decision.scope === 'day' ? 'day' : 'minute'"),
+  'customdict 云函数：custom_dict: 独立限流桶 + 429 契约 + Retry-After，与 chat/tts/eval 互不干扰')
+  assert(typeof CD.buildCustomDictSystemPrompt === 'function'
+    && typeof CD.extractEnrichJson === 'function'
+    && typeof CD.invokeCustomDict === 'function'
+    && CD.CUSTOM_DICT_MAX_BATCH === 30
+    && CD.CUSTOM_DICT_TASK_TAG === '[TASK:custom_dict]',
+  'customdict 导出：Prompt 构造 / JSON 清洗 / invoke 单一真源 / 单批上限 30')
+  const cwsCode = stripComments(cwsSrc)
+  assert(!/localStorage|\bKEYS\b/.test(cwsCode)
+    && cwsSrc.includes('ENRICH_BATCH_SIZE = 20')
+    && /for \(let i = 0; i < words\.length; i \+= ENRICH_BATCH_SIZE\)/.test(cwsSrc)
+    && !cwsCode.includes('Promise.all(')
+    && cwsSrc.includes('setCustomWordService')
+    && cwsSrc.includes("mode: 'demo'")
+    && cwsSrc.includes("status: mode === 'live' ? 'ready' : 'demo'"),
+  '补全服务：分批 20 串行（无 Promise.all 并发）+ 注入替身 + demo 标识不冒充 ready + 零 localStorage')
+  assert(serverSrcPhase2.includes('invokeCustomDict')
+    && serverSrcPhase2.includes('/.netlify/functions/customdict')
+    && customWordLibSrc.includes('custombook-retry-')
+    && customWordLibSrc.includes('custombook-enrich-')
+    && customWordLibSrc.includes('onProgress')
+    && customWordLibSrc.includes('EnrichProgress'),
+  '本地联调 + UI：server 复用 invokeCustomDict，卡片有进度 X/Y 与重试入口')
+
+  // 云函数 Prompt：中文释义 / 英音标 / 俄重音 / emoji 兜底全写进 schema
+  const sysEn = CD.buildCustomDictSystemPrompt('en')
+  const sysRu = CD.buildCustomDictSystemPrompt('ru')
+  assert(sysEn.includes('ipaOrStress') && sysEn.includes('国际音标') && sysEn.includes('中文释义')
+    && sysEn.includes('emoji:') && sysEn.includes('hasIllustration') && sysEn.includes('[TASK:custom_dict]')
+    && sysRu.includes('重音符号') && sysRu.includes('U+0301'),
+  'Prompt schema：中文释义 + 英语 IPA + 俄语重音 U+0301 + emoji 兜底，防注入压轴')
+
+  // 云函数 JSON 清洗：围栏 / {items} / 字段钳制 / emoji 白名单
+  const enrichedParsed = CD.extractEnrichJson('```json\n' + JSON.stringify({
+    items: [{
+      lemma: 'resilience', lang: 'en', pos: 'n', ipaOrStress: '/rɪˈzɪliəns/',
+      senses: [{ def: '韧性', examples: ['She showed resilience.'] }],
+      level: 'B2', tags: ['高频'], media: { id: 'https://evil.example/x.png', hasIllustration: true },
+    }],
+  }) + '\n```', 'en')
+  const eh = enrichedParsed.get('resilience')
+  assert(eh && eh.ipaOrStress === '/rɪˈzɪliəns/' && eh.senses[0].def === '韧性'
+    && eh.level === 'B2' && eh.media.id === 'emoji:📖' && eh.media.hasIllustration === false,
+  '运行时：JSON 清洗剥围栏 + {items} 兼容 + 俄英音标保留 + 外链配图收敛为 emoji 兜底')
+
+  // 云函数运行时：GET 探测（mock）+ POST 注入假上游补全 + 429
+  const savedKeyDict = process.env.LLM_API_KEY
+  delete process.env.LLM_API_KEY
+  const cdGet = await CD.invokeCustomDict({ method: 'GET' })
+  assert(cdGet.statusCode === 200 && JSON.parse(cdGet.body).mode === 'mock',
+  '运行时：GET 能力探测无密钥返回 mode=mock，不计数')
+  const cdIpA = { 'x-nf-client-connection-ip': '198.51.100.71' }
+  const cdOk = await CD.invokeCustomDict({
+    method: 'POST', headers: cdIpA,
+    body: JSON.stringify({ lang: 'en', words: [{ lemma: 'resilience', lemmaNormalized: 'resilience' }] }),
+  }, {
+    enrich: async () => JSON.stringify([{
+      lemma: 'resilience', lang: 'en', pos: 'n', ipaOrStress: '/rɪˈzɪliəns/',
+      senses: [{ def: '韧性', examples: [] }], level: 'B2', tags: [],
+      media: { id: 'emoji:🌱', hasIllustration: false },
+    }]),
+  })
+  const cdOkBody = JSON.parse(cdOk.body)
+  assert(cdOk.statusCode === 200 && cdOkBody.mode === 'live' && cdOkBody.enriched === 1
+    && cdOkBody.items[0].lemma === 'resilience' && cdOkBody.items[0].senses[0].def === '韧性',
+  '运行时：注入假上游补全成功，按 lemma 回填，mode=live，字段完整')
+  const cdNoKey = await CD.invokeCustomDict({
+    method: 'POST', headers: { 'x-nf-client-connection-ip': '198.51.100.72' },
+    body: JSON.stringify({ lang: 'en', words: [{ lemma: 'x', lemmaNormalized: 'x' }] }),
+  })
+  assert(cdNoKey.statusCode === 503 && JSON.parse(cdNoKey.body).fallback === true,
+  '运行时：无密钥且无假上游注入时返回 503 fallback，UI 走本地演示，不崩')
+  // 429：连续打满独立桶（每分 12），第 13 次举牌
+  process.env.CUSTOM_DICT_RATE_LIMIT_PER_MINUTE = '2'
+  process.env.CUSTOM_DICT_RATE_LIMIT_PER_DAY = '0'
+  const cd429Ip = { 'x-nf-client-connection-ip': '198.51.100.99' }
+  const fakeEnrich = async () => JSON.stringify([{ lemma: 'a', senses: [{ def: 'a' }] }])
+  for (let i = 0; i < 2; i++) {
+    await CD.invokeCustomDict({
+      method: 'POST', headers: cd429Ip,
+      body: JSON.stringify({ lang: 'en', words: [{ lemma: 'a', lemmaNormalized: 'a' }] }),
+    }, { enrich: fakeEnrich })
+  }
+  const cdLimited = await CD.invokeCustomDict({
+    method: 'POST', headers: cd429Ip,
+    body: JSON.stringify({ lang: 'en', words: [{ lemma: 'a', lemmaNormalized: 'a' }] }),
+  }, { enrich: fakeEnrich })
+  const cdLimitedBody = JSON.parse(cdLimited.body)
+  assert(cdLimited.statusCode === 429 && cdLimitedBody.rateLimited === true
+    && cdLimitedBody.fallback === true && !!cdLimited.headers['Retry-After'],
+  '运行时：custom_dict 桶连打第 3 次举 429，fallback:true + Retry-After，独立额度不牵连对话')
+  delete process.env.CUSTOM_DICT_RATE_LIMIT_PER_MINUTE
+  delete process.env.CUSTOM_DICT_RATE_LIMIT_PER_DAY
+  if (savedKeyDict === undefined) delete process.env.LLM_API_KEY
+  else process.env.LLM_API_KEY = savedKeyDict
+
+  // 前端服务：注入替身 + 分批串行观测 + 部分成功 + 降级标注
+  assert(typeof CWS.enrichWords === 'function' && typeof CWS.setCustomWordService === 'function'
+    && typeof CWS.mockEnrichWords === 'function' && typeof CWS.mergeEnrichment === 'function'
+    && CWS.ENRICH_BATCH_SIZE === 20,
+  '前端服务导出：enrichWords / 注入替身 / Mock / mergeEnrichment，单批 20')
+  const mockRes = CWS.mockEnrichWords({
+    words: [{ lemma: 'hello', lemmaNormalized: 'hello', lang: 'en' }], lang: 'en',
+  })
+  assert(mockRes.mode === 'demo' && mockRes.items[0].ok
+    && mockRes.items[0].senses[0].def.includes('演示补全') && mockRes.notice.includes('非真实'),
+  '运行时：Mock 补全明确标注「演示补全」+ notice，绝不冒充真实 AI')
+  // 25 词 → 应分 2 批串行调用（20 + 5），观测批次顺序。
+  // 注入「单批请求器」而非整服务，让分批调度逻辑（liveEnrichWords）真实跑起来。
+  const batchCalls = []
+  CWS.setEnrichRequester(async (batch) => {
+    batchCalls.push(batch.length)
+    const items = batch.map((w) => ({
+      lemmaNormalized: w.lemmaNormalized, ok: true, senses: [{ def: `释义-${w.lemma}` }],
+    }))
+    return { items, mode: 'live', detail: '' }
+  })
+  const bigWords = Array.from({ length: 25 }, (_, i) => ({
+    lemma: `w${i}`, lemmaNormalized: `w${i}`, lang: 'en',
+  }))
+  const progressSeen = []
+  const bigRes = await CWS.liveEnrichWords({
+    words: bigWords, lang: 'en', onProgress: (p) => progressSeen.push(p.done),
+  })
+  assert(batchCalls.join('|') === '20|5' && bigRes.items.length === 25 && bigRes.mode === 'live'
+    && progressSeen.join('|') === '20|25',
+  '运行时：25 词分 2 批串行（20+5），无并发雪崩，进度回调 X/Y 递增到 25')
+  // 部分成功：一批里 1 词失败 → 该词 pending，其余标 demo
+  CWS.setEnrichRequester(async (batch) => ({
+    items: batch.map((w, i) => ({
+      lemmaNormalized: w.lemmaNormalized, ok: i !== 1,
+      ...(i === 1 ? { detail: 'timeout' } : { senses: [{ def: 'ok' }] }),
+    })),
+    mode: 'degraded', detail: '部分失败',
+  }))
+  const partial = await CWS.liveEnrichWords({
+    words: bigWords.slice(0, 3), lang: 'en',
+  })
+  const partialMerged = CWS.mergeEnrichment([
+    { id: 'p0', bookId: 'cb', lemma: 'w0', lemmaNormalized: 'w0', lang: 'en', senses: [], source: 'custom:cb', createdAt: 1, updatedAt: 1 },
+    { id: 'p1', bookId: 'cb', lemma: 'w1', lemmaNormalized: 'w1', lang: 'en', senses: [], source: 'custom:cb', createdAt: 1, updatedAt: 1 },
+    { id: 'p2', bookId: 'cb', lemma: 'w2', lemmaNormalized: 'w2', lang: 'en', senses: [], source: 'custom:cb', createdAt: 1, updatedAt: 1 },
+  ], partial.items, partial.mode)
+  assert(partial.mode === 'degraded' && !partial.items[1].ok
+    && partialMerged[0].status === 'demo' && partialMerged[1].status === 'pending'
+    && partialMerged[2].status === 'demo',
+  '运行时：部分成功——成功词标 demo（降级不冒充 ready）、失败词保持 pending 可重试')
+  // live 模式才标 ready
+  const liveMerged = CWS.mergeEnrichment([
+    { id: 'p0', bookId: 'cb', lemma: 'w0', lemmaNormalized: 'w0', lang: 'en', senses: [], source: 'custom:cb', createdAt: 1, updatedAt: 1 },
+  ], [{ lemmaNormalized: 'w0', ok: true, senses: [{ def: '真实释义' }] }], 'live')
+  assert(liveMerged[0].status === 'ready' && liveMerged[0].senses[0].def === '真实释义',
+  '运行时：真实补全（mode=live）才标 status=ready，俄语重音/英语音标字段由 applyEnrichment 保留')
+  CWS.setCustomWordService(null)
+  CWS.setEnrichRequester(null)
+
+  /* ============ 自定义词库 · 阶段 3：管理 CRUD + 进度引用一致性 ============ */
+  const customRefsSrc = fs.readFileSync(path.join(root, 'src/lib/customWordRefs.ts'), 'utf8')
+  const REFS = await loadModule('src/lib/customWordRefs.ts', 'custom-refs')
+
+  // 静态契约：存储层单条 CRUD + 管理 UI 全入口 + 进度引用纯函数 + 冻结类型/排程零改动
+  assert(typeof customDb.getCustomWord === 'function'
+    && typeof customDb.deleteCustomWord === 'function'
+    && typeof customDb.deleteCustomWords === 'function'
+    && customDbSrc.includes('deleteWordsByIds')
+    && customDbSrc.includes('async getWord(id)'),
+  '阶段3存储层：getCustomWord / deleteCustomWord(s) 单条精确 CRUD 幂等，backend+内存+native 三处齐备')
+  assert(customWordLibSrc.includes('data-testid="custombook-manage-select"')
+    && customWordLibSrc.includes('data-testid="custombook-rename-input"')
+    && customWordLibSrc.includes('data-testid="custombook-rename-save"')
+    && customWordLibSrc.includes('data-testid="custombook-delete-book"')
+    && customWordLibSrc.includes('data-testid="custombook-word-add"')
+    && customWordLibSrc.includes('data-testid="custombook-word-list"')
+    && customWordLibSrc.includes('data-testid="custombook-editor"')
+    && customWordLibSrc.includes('data-testid="custombook-word-save"')
+    && customWordLibSrc.includes('data-testid="custombook-word-save-ai"')
+    && customWordLibSrc.includes('<Modal')
+    && customWordLibSrc.includes('confirmTarget'),
+  '阶段3管理 UI：词库选择/重命名/删除二次确认 + 词条增删改编辑器 + Modal 确认，热区齐备')
+  assert(!/localStorage|\bKEYS\b/.test(stripComments(customRefsSrc))
+    && customRefsSrc.includes("progressSource(p)")
+    && customRefsSrc.includes('custom:<bookId>')
+    && !customRefsSrc.includes('advanceProgress')
+    && !customRefsSrc.includes('sm2Level +'),
+  '进度引用纯函数：零 localStorage、可选字段读 source、不碰 SM-2 排程代码')
+  assert(typeof REFS.countCustomProgress === 'function'
+    && typeof REFS.pruneCustomProgress === 'function'
+    && typeof REFS.rekeyCustomProgress === 'function'
+    && typeof REFS.deleteOneCustomProgress === 'function'
+    && REFS.CUSTOM_SOURCE_PREFIX === 'custom:',
+  '进度引用导出：count / prune / rekey / deleteOne 四纯函数 + 来源前缀常量')
+
+  // 运行时：进度引用一致性——删除精确、编辑迁移 key、幂等、内置来源零误伤
+  const wpEntry = (word, source, sm2Level = 2) => ({
+    word, deckId: 'junior_3500', origin: 'wordlab', status: 'sm2', ladderStep: 6,
+    sm2Level, dueAt: 1000, firstLearnedAt: 1, reviewCount: 3, errorCount: 0, correctStreak: 2,
+    language: 'en', source,
+  })
+  const wpState = { words: {
+    resilience: wpEntry('resilience', 'custom:cbA', 2),
+    вода: wpEntry('вода', 'custom:cbA', 1),
+    apple: wpEntry('apple', 'custom:cbB', 3),
+    ability: wpEntry('ability', undefined, 4),
+    chinaword: wpEntry('chinaword', 'china_track', 0),
+  }, version: 1 }
+  assert(REFS.countCustomProgress(wpState, 'cbA') === 2
+    && REFS.countCustomProgress(wpState, 'cbB') === 1
+    && REFS.countCustomProgress(null, 'cbA') === 0,
+  '运行时：countCustomProgress 仅统计本库 source，内置/china_track 不计数，空 state 安全')
+  const pruned = REFS.pruneCustomProgress(wpState, 'cbA')
+  assert(Object.keys(pruned.words).join('|') === 'apple|ability|chinaword'
+    && Object.keys(wpState.words).length === 5
+    && Object.keys(REFS.pruneCustomProgress(pruned, 'cbA').words).join('|') === 'apple|ability|chinaword',
+  '运行时：删除词库按 source 精确清进度，内置/其他库源保留，原 state 不变，二次清理幂等')
+  const rekeyed = REFS.rekeyCustomProgress(wpState, 'cbA', 'resilience', 'resilient')
+  assert(rekeyed.words.resilient?.sm2Level === 2
+    && rekeyed.words.resilient?.dueAt === 1000
+    && !rekeyed.words.resilience
+    && rekeyed.words.apple?.source === 'custom:cbB'
+    && REFS.rekeyCustomProgress(wpState, 'cbA', 'apple', 'appleX').words.apple !== undefined,
+  '运行时：编辑 lemma 迁移进度 key 保留 SM-2 排程，其他来源零误伤，内置词不迁移（幂等）')
+  const oneDeleted = REFS.deleteOneCustomProgress(wpState, 'cbA', 'resilience')
+  assert(oneDeleted.words.resilience === undefined && oneDeleted.words.вода !== undefined
+    && REFS.deleteOneCustomProgress(wpState, 'cbB', 'resilience').words.resilience !== undefined,
+  '运行时：删除单条词条只清自己的进度（且 source 必须匹配），其他词条保留')
+
+  // 运行时：存储层单条 CRUD（内存替身，幂等）
+  const cdbMem3 = customDb.createMemoryCustomBackend()
+  customDb.setCustomWordBackend(cdbMem3)
+  await customDb.putCustomBook({ id: 'cb3', name: 'CRUD库', lang: 'en', createdAt: 1, updatedAt: 1, wordCount: 1, schemaVersion: 1 })
+  await customDb.putCustomWords([{ id: 'w3', bookId: 'cb3', lemma: 'apple', lemmaNormalized: 'apple', lang: 'en', pos: 'n', ipaOrStress: '', senses: [], level: '', tags: [], status: 'pending', source: 'custom:cb3', createdAt: 1, updatedAt: 1 }])
+  assert((await customDb.getCustomWord('w3'))?.lemma === 'apple'
+    && (await customDb.getCustomWord('missing')) === null,
+  '运行时：getCustomWord 命中/未命中返回安全值')
+  await customDb.deleteCustomWord('w3')
+  await customDb.deleteCustomWord('w3') // 幂等：再删一次不报错
+  assert((await customDb.getCustomWord('w3')) === null,
+  '运行时：deleteCustomWord 精确删除 + 二次删除幂等')
+  await customDb.putCustomWords([{ id: 'w4', bookId: 'cb3', lemma: 'banana', lemmaNormalized: 'banana', lang: 'en', pos: 'n', ipaOrStress: '', senses: [], level: '', tags: [], status: 'pending', source: 'custom:cb3', createdAt: 1, updatedAt: 1 }])
+  await customDb.deleteCustomWords(['w4', 'not-exist'])
+  assert((await customDb.listCustomWords('cb3')).length === 0,
+  '运行时：deleteCustomWords 批量删除含不存在 id 安全，词条清空')
+  customDb.setCustomWordBackend(null)
+
+  /* ============ 自定义词库 · 阶段 4：词源合并 + WordSession 五步闭环 ============ */
+  // 静态契约：自定义词源走同一出口 setDeckExtraWords，不扩 DeckId，source 写 tags[1]
+  assert(customSourceSrc.includes('setDeckExtraWords')
+    && customSourceSrc.includes("custom:") 
+    && customSourceSrc.includes('customWordToWordEntry')
+    && customSourceSrc.includes('collectCustomWordSources')
+    && customSourceSrc.includes('builtinShard') // 内置词保护
+    && !/localStorage|\bKEYS\b/.test(stripComments(customSourceSrc)),
+  '阶段4静态：自定义词源走 setDeckExtraWords 同一出口 + tags[1]=custom: + 内置保护 + 零 localStorage')
+  assert(wordSourceProviderSrc.includes('collectCustomWordSources')
+    && wordSourceProviderSrc.includes('customWords')
+    && /clearDeckExtraWords\(\)/.test(wordSourceProviderSrc),
+  '阶段4静态：installOfflineWordSource 一次 clear 后合并包词 + 自定义词，返回 customWords 计数')
+  assert(wlSchedSrc2.includes("startsWith('custom:')")
+    && wlSchedSrc2.includes('source: customTag'),
+  '阶段4静态：initProgress 从 tags 读 custom: 写可选 source（零改冻结类型）')
+  assert(wlFlowSrc2.includes('export async function startCustomBookSession')
+    && wlFlowSrc2.includes('installOfflineWordSource()')
+    && wlHomeSrc.includes('startCustomBookSession(app, { id: customBookId })')
+    && wlHomeSrc.includes('data.deckSelection.customBookId'),
+  '阶段4静态：startCustomBookSession 装词源起场 + WordLabHome 设为当前优先走自定义库')
+  assert(customWordLibSrc.includes('studyBook(book)')
+    && customWordLibSrc.includes('void activateBook(book)')
+    && customWordLibSrc.includes('reinstallSources()')
+    && !customWordLibSrc.includes('阶段 4 开放')
+    && !customWordLibSrc.includes('阶段 4 将在'),
+  '阶段4静态：开始学习/设为当前接真逻辑 + 写后重挂词源 + 无「阶段4开放」占位文案')
+  assert(wlTypesSrc2.includes('customBookId?: string'),
+  '阶段4静态：DeckSelectionState 加可选 customBookId（同一 localStorage 键内扩展，31 键不变）')
+
+  // 运行时：映射（英语音标 / 俄语重音 / tags source）
+  const customSrc = await loadModule('src/services/customWordSource.ts', 'customsrc-p4')
+  const enEntry = customSrc.customWordToWordEntry({
+    id: 'w', bookId: 'cbP4', lemma: 'resilience', lemmaNormalized: 'resilience', lang: 'en',
+    pos: 'n', ipaOrStress: 'rɪˈzɪliəns', senses: [{ def: '韧性', examples: ['She showed resilience.'] }],
+    level: 'B2', tags: [], source: 'custom:cbP4', createdAt: 1, updatedAt: 1,
+  }, 'cet4')
+  const ruCustomEntry = customSrc.customWordToWordEntry({
+    id: 'w2', bookId: 'cbP4', lemma: 'вода', lemmaNormalized: 'вода', lang: 'ru',
+    pos: 'n', ipaOrStress: 'во́да', senses: [{ def: '水', examples: [] }],
+    level: 'A1', tags: [], source: 'custom:cbP4', createdAt: 1, updatedAt: 1,
+  }, 'ru_a1')
+  assert(enEntry.word === 'resilience' && enEntry.tags[0] === 'cet4'
+    && enEntry.tags[1] === 'custom:cbP4' && enEntry.phonetic === '/rɪˈzɪliəns/'
+    && enEntry.meaningZh === '韧性' && enEntry.language === 'en'
+    && ruCustomEntry.wordAccented === 'во́да' && ruCustomEntry.word === 'вода'
+    && ruCustomEntry.tags[1] === 'custom:cbP4' && ruCustomEntry.language === 'ru'
+    && !!ruCustomEntry.pronunciationTip,
+  '运行时：CustomWord→WordEntry 英音标/俄重音(word 存非重音)/tags[1]=custom:bookId/语言标记')
+  assert(customSrc.customLevelToDeckId('en', 'B2') === 'cet4'
+    && customSrc.customLevelToDeckId('ru', 'A1') === 'ru_a1'
+    && customSrc.customLevelToDeckId('en', '') === 'senior_5000'
+    && customSrc.isLearnableCustomWord({ senses: [{ def: '有释义', examples: [] }], lemmaNormalized: 'x' })
+    && !customSrc.isLearnableCustomWord({ senses: [], lemmaNormalized: 'x' }),
+  '运行时：等级→现有 deckId 映射（不扩类型）+ 无释义词不可学')
+
+  // 运行时：initProgress 从 tags 写 source（内置/包词条无 source）
+  const wSchedP4 = await loadModule('src/lib/wordScheduler.ts', 'sched-p4')
+  const cEntry = { word: 'resilience', tags: ['cet4', 'custom:cbP4'], language: 'en' }
+  const builtinEntry = { word: 'apple', tags: ['junior_3500', 'pack:en:A1'], language: 'en' }
+  assert((wSchedP4.initProgress(cEntry, 'wordlab', 1000).source === 'custom:cbP4')
+    && wSchedP4.initProgress(builtinEntry, 'wordlab', 1000).source === undefined,
+  '运行时：initProgress 仅对 custom: tag 写 source，内置/包词条零影响')
+
+  // 运行时：installOfflineWordSource 合并自定义词（wordSource 实例注入同款 backend）
+  const wSourceP4 = await loadModule('src/services/wordSourceProvider.ts', 'wsource-p4')
+  const p4Mem = wSourceP4.createMemoryCustomBackend()
+  wSourceP4.setCustomWordBackend(p4Mem)
+  const p4OffMem = wSourceP4.createMemoryOfflineBackend()
+  wSourceP4.setOfflinePackBackend(p4OffMem)
+  await p4Mem.putBook({ id: 'cbP4', name: '阶段4库', lang: 'en', createdAt: 1, updatedAt: 1, wordCount: 2, schemaVersion: 1 })
+  await p4Mem.putWords([
+    { id: 'p4w0', bookId: 'cbP4', lemma: 'resilience', lemmaNormalized: 'resilience', lang: 'en', pos: 'n', ipaOrStress: '', senses: [{ def: '韧性', examples: [] }], level: 'B2', tags: [], status: 'ready', source: 'custom:cbP4', createdAt: 1, updatedAt: 1 },
+    { id: 'p4w1', bookId: 'cbP4', lemma: 'ability', lemmaNormalized: 'ability', lang: 'en', pos: 'n', ipaOrStress: '', senses: [{ def: '假能力', examples: [] }], level: 'A2', tags: [], status: 'ready', source: 'custom:cbP4', createdAt: 1, updatedAt: 1 },
+  ])
+  const p4Installed = await wSourceP4.installOfflineWordSource()
+  const cet4First = wSourceP4.firstShard('cet4')
+  assert(p4Installed.customWords === 1
+    && cet4First.some((x) => x.word === 'resilience' && x.tags.includes('custom:cbP4'))
+    && wSourceP4.firstShard('junior_3500').find((x) => x.word === 'ability')?.meaningZh === '能力；才能',
+  '运行时：自定义词条并入 firstShard 可被 S4 lookupInDeck 命中，内置同形词(ability)受保护零覆盖')
+  wSourceP4.setCustomWordBackend(null)
+  wSourceP4.setOfflinePackBackend(null)
+  wSourceP4.uninstallOfflineWordSource()
+
+  // 运行时：startCustomBookSession 起一场（wlFlow 实例注入同款 backend）
+  const wFlowP4 = await loadModule('src/lib/wordLabFlow.ts', 'wflow-p4')
+  const f4Mem = wFlowP4.createMemoryCustomBackend()
+  wFlowP4.setCustomWordBackend(f4Mem)
+  const f4OffMem = wFlowP4.createMemoryOfflineBackend()
+  wFlowP4.setOfflinePackBackend(f4OffMem)
+  await f4Mem.putBook({ id: 'f4book', name: '起场库', lang: 'en', createdAt: 1, updatedAt: 1, wordCount: 6, schemaVersion: 1 })
+  const f4Words = Array.from({ length: 6 }, (_, i) => ({
+    id: `f4w${i}`, bookId: 'f4book', lemma: `customword${i}`, lemmaNormalized: `customword${i}`,
+    lang: 'en', pos: 'n', ipaOrStress: '', senses: [{ def: `释义${i}`, examples: [] }],
+    level: 'B2', tags: [], status: 'ready', source: 'custom:f4book', createdAt: 1, updatedAt: 1,
+  }))
+  await f4Mem.putWords(f4Words)
+  const p4App = {
+    data: {
+      wordDailyQuota: { date: '2030-01-01', newWordsLearned: 0, limit: 12 },
+      wordProgress: { words: {}, version: 1 },
+      deckSelection: { activeDeckId: null },
+    },
+    update: (fn) => { p4App.data = fn(p4App.data) },
+    navigate: (view, params) => { p4Nav = { view, params } },
+    notify: (msg) => { p4Notice = msg },
+  }
+  let p4Nav = null, p4Notice = ''
+  // 额度 date 用今天：2030 会让 remainingQuota 视为跨天满额，也 OK；这里固定用今天确保确定性
+  p4App.data.wordDailyQuota.date = (await loadModule('src/lib/storage.ts', 'storage-p4')).todayKey()
+  await wFlowP4.startCustomBookSession(p4App, { id: 'f4book' })
+  assert(p4Nav?.view === 'wordSession'
+    && p4App.data.wordSessionDraft?.words?.length === 5
+    && p4App.data.wordSessionDraft?.deckId === 'cet4'
+    && p4App.data.wordSessionDraft?.words[0].startsWith('customword'),
+  '运行时：startCustomBookSession 从自定义库取 5 词起场，deckId 按等级映射，走同一 draft 结构')
+  wFlowP4.setCustomWordBackend(null)
+  wFlowP4.setOfflinePackBackend(null)
+
   assert(wordPackLibSrc.includes('data-testid="wordpack-library"')
     && wordPackLibSrc.includes('listPackCatalog()')
     && wordPackLibSrc.includes("kind === 'legacy'") && wordPackLibSrc.includes("kind !== 'openrussian'")
@@ -8665,9 +9099,10 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
   await tick(220)
   assert(!!document.querySelector('[data-testid="deckcenter-tab-builtin"]')
     && !!document.querySelector('[data-testid="deckcenter-tab-packs"]')
+    && !!document.querySelector('[data-testid="deckcenter-tab-custom"]')
     && bodyText().includes('挑一个词库')
     && !bodyText().includes('每个等级一个完整大包'),
-  '运行时：收拢入口进词库中心，默认栏 A 内置词库，扩展包列表不出现')
+  '运行时：收拢入口进词库中心，三 Tab 齐全，默认栏 A 内置词库，扩展包列表不出现')
   fire(document.querySelector('[data-testid="deckcenter-tab-packs"]'))
   await tick(320)
   assert(bodyText().includes('每个等级一个完整大包')
@@ -8675,6 +9110,24 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     && !bodyText().includes('第 6 片')
     && !bodyText().includes('挑一个词库'),
   '运行时：切到栏 B 才渲染 CEFR 整级包，界面无「第 N 片」碎片')
+  fire(document.querySelector('[data-testid="deckcenter-tab-custom"]'))
+  await tick(320)
+  assert(!!document.querySelector('[data-testid="custom-wordbook-library"]')
+    && !!document.querySelector('[data-testid="custombook-new"]')
+    && !!document.querySelector('[data-testid="custombook-manage"]')
+    && !document.querySelector('[data-testid="wordpack-library"]')
+    && !bodyText().includes('挑一个词库'),
+  '运行时：切到栏 C 才渲染自定义词库（新建/管理入口），与内置/扩展条件渲染互不串台')
+  // 阶段 3：点管理入口进入管理面板（空库态安全渲染，不崩 UI），再返回列表
+  fire(document.querySelector('[data-testid="custombook-manage"]'))
+  await tick(200)
+  assert(!!document.querySelector('[data-testid="custombook-manage-panel"]')
+    && !!document.querySelector('[data-testid="custombook-manage-back"]'),
+  '运行时：栏 C 点「管理/设置」进入阶段 3 管理面板（空库态安全渲染），提供返回列表入口')
+  fire(document.querySelector('[data-testid="custombook-manage-back"]'))
+  await tick(120)
+  assert(!document.querySelector('[data-testid="custombook-manage-panel"]'),
+  '运行时：管理面板可返回词库列表，不残留编辑态')
   fire(document.querySelector('[data-testid="deckcenter-tab-builtin"]'))
   await tick(200)
   assert(!bodyText().includes('官方精选 · 完整包')

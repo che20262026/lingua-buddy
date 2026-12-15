@@ -3,17 +3,19 @@ import { useApp } from '../store/useAppStore'
 import { DECK_IDS, DECK_META, CHINA_DECK_IDS, RUSSIAN_DECK_IDS_ALL } from '../data/wordDecks'
 import { remainingQuota, startWordSession } from '../lib/wordLabFlow'
 import { WordPackLibrary } from '../components/WordPackLibrary'
+import { CustomWordbookLibrary } from '../components/CustomWordbookLibrary'
 import { Card, Chip, Icon, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 
 /**
  * 二级「词库中心」：栏 A 内置词库（老词库原样保留，直接当内置读取），
- * 栏 B 在线扩展（CEFR 整级包）。条件渲染，不把另一栏塞进 DOM 冒充隐藏。
+ * 栏 B 在线扩展（CEFR 整级包），栏 C 自定义词库（本机录入 + AI 补全）。
+ * 三栏条件渲染，不把其他栏塞进 DOM 冒充隐藏；底栏 7 项不变。
  */
 export function DeckPicker() {
   const app = useApp()
   const { data } = app
-  const [tab, setTab] = useState<'builtin' | 'packs'>('builtin')
+  const [tab, setTab] = useState<'builtin' | 'packs' | 'custom'>('builtin')
   const active = data.deckSelection.activeDeckId
   const remaining = remainingQuota(data.wordDailyQuota)
   const quotaFull = remaining <= 0
@@ -30,7 +32,7 @@ export function DeckPicker() {
       <div>
         <h1 className="font-display text-lg font-black text-ink">词库中心</h1>
         <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-          内置词库与在线扩展包分区管理；换库不丢失已学进度。
+          内置词库、在线扩展包与自定义词库分区管理；换库不丢失已学进度。
         </p>
         <div role="toolbar" aria-label="词库分类" className="mt-3 flex gap-2 rounded-2xl bg-white p-1.5 shadow-sm">
           <button type="button" data-testid="deckcenter-tab-builtin" aria-pressed={tab === 'builtin'}
@@ -42,6 +44,11 @@ export function DeckPicker() {
             onClick={() => setTab('packs')}
             className={`min-h-[44px] flex-1 rounded-xl text-[12px] font-bold transition ${tab === 'packs' ? 'bg-brand-500 text-white' : 'text-brand-600'}`}>
             在线扩展词库包
+          </button>
+          <button type="button" data-testid="deckcenter-tab-custom" aria-pressed={tab === 'custom'}
+            onClick={() => setTab('custom')}
+            className={`min-h-[44px] flex-1 rounded-xl text-[12px] font-bold transition ${tab === 'custom' ? 'bg-brand-500 text-white' : 'text-brand-600'}`}>
+            自定义词库
           </button>
         </div>
       </div>
@@ -178,6 +185,10 @@ export function DeckPicker() {
 
       {tab === 'packs' && (
         <WordPackLibrary lang={showRussian ? 'ru' : 'en'} />
+      )}
+
+      {tab === 'custom' && (
+        <CustomWordbookLibrary lang={showRussian ? 'ru' : 'en'} />
       )}
     </div>
   )

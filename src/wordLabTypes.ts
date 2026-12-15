@@ -297,6 +297,8 @@ export type WordMediaCacheState = Record<string, WordMedia>
 export interface DeckSelectionState {
   activeDeckId: DeckId | null
   pickedAt?: number
+  /** [自定义词库·阶段 4] 当前设为活跃的自定义词库 id；同一键内可选字段，旧数据零迁移、不新增 localStorage 键 */
+  customBookId?: string
 }
 
 export const DEFAULT_DECK_SELECTION: DeckSelectionState = { activeDeckId: null }

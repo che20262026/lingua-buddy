@@ -1,13 +1,15 @@
 /**
  * [阶段 4 · 词场接入] WordSourceProvider
  * ------------------------------------------------------------------
- * 合并「内置种子 + 已下载离线包词源」：
- * - 把离线包 LexiconEntry 映射成词场 WordEntry（tags[0]=deckId，tags[1]=pack 来源标记）；
+ * 合并「内置种子 + 已下载离线包词源 + 自定义词库词源」：
+ * - 把离线包 LexiconEntry / 自定义 CustomWord 映射成词场 WordEntry
+ *   （tags[0]=deckId，tags[1]=pack/custom 来源标记）；
  * - 通过 setDeckExtraWords 注入 firstShard，于是 getNextWords / lookupInDeck /
- *   buildChoices 自动看到离线包词条，五步状态机与结算函数一行不改；
+ *   buildChoices 自动看到两类额外词源，五步状态机与结算函数一行不改；
  * - 默认不注入（旧行为逐字不变）；installOfflineWordSource() 在词场首页挂载时调用。
  *
- * source 标记：pack:<lang>:<level>（写入 tags[1]，结算时随 entry.tags 保留）。
+ * source 标记：pack:<lang>:<level> / custom:<bookId>（写入 tags[1]）。
+ * 优先级：内置 > 离线包 > 自定义；同形词（小写）只保留先到者，旧释义零覆盖。
  * 每日上限、单场 5 词、S3 隐藏词形、SM-2 全部由既有逻辑负责，本模块不碰。
  */
 /**
@@ -17,12 +19,16 @@
 export {
   setOfflinePackBackend, createMemoryOfflineBackend, queryLexiconPrefix,
 } from '../lib/offlinePackDb'
+export {
+  setCustomWordBackend, createMemoryCustomBackend, clearCustomWords,
+} from './customWordSource'
 export { setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard } from '../data/wordDecks'
 
 import {
   setDeckExtraWords, clearDeckExtraWords, firstShard, builtinShard, DECK_META, DECK_IDS,
 } from '../data/wordDecks'
 import { listOfflinePacks, queryLexiconPrefix } from '../lib/offlinePackDb'
+import { collectCustomWordSources } from './customWordSource'
 import type { DeckId, WordEntry } from '../wordLabTypes'
 import type { LexiconEntry } from './offlinePackTypes'
 
@@ -107,8 +113,16 @@ export async function collectPackWords(): Promise<Map<DeckId, WordEntry[]>> {
   return byDeck
 }
 
-/** 安装离线包词源：先清空旧注入，再按已下载包重挂（幂等） */
-export async function installOfflineWordSource(): Promise<{ decks: number; words: number }> {
+/**
+ * 安装额外词源：一次清空后同时重挂「离线包 + 自定义词库」（幂等）。
+ * - 先写包词（优先级高），再合并自定义词；同 deck 同形词（小写）只保留先到者；
+ * - 两类词源都被内置同形词保护（各自的 collect 已过滤）；
+ * - 自定义库为空 / 无下载包时对应分支自然为 0，旧行为零变化。
+ * 返回计数含 customWords，便于冒烟断言两类都注入。
+ */
+export async function installOfflineWordSource(): Promise<{
+  decks: number; words: number; customWords: number
+}> {
   clearDeckExtraWords()
   const byDeck = await collectPackWords()
   let words = 0
@@ -117,7 +131,28 @@ export async function installOfflineWordSource(): Promise<{ decks: number; words
     setDeckExtraWords(deckId, list)
     words += list.length
   }
-  return { decks: byDeck.size, words }
+
+  // 自定义词库：失败静默降级（离线库不可用时词场仍能用内置 + 包词）
+  let customWords = 0
+  try {
+    const custom = await collectCustomWordSources()
+    for (const [deckId, list] of custom.byDeck) {
+      const existing = byDeck.get(deckId) || []
+      const seen = new Set(existing.map((w) => w.word.toLowerCase()))
+      const merged = [...existing]
+      for (const w of list) {
+        const key = w.word.toLowerCase()
+        if (seen.has(key)) continue // 包词优先，自定义同形词跳过
+        seen.add(key)
+        merged.push(w)
+        customWords++
+      }
+      setDeckExtraWords(deckId, merged)
+      byDeck.set(deckId, merged)
+    }
+  } catch { /* 自定义库不可用不影响内置/包词 */ }
+
+  return { decks: byDeck.size, words, customWords }
 }
 
 /**

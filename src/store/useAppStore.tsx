@@ -12,6 +12,7 @@ import { clearDictionaryData } from '../lib/dictionaryDb'
 /** [查询 Query] 视觉识别缓存（7 天 TTL）随「清空全部数据」一并清除 */
 import { clearVisionCache } from '../lib/visionCache'
 import { clearOfflinePacks } from '../lib/offlinePackDb'
+import { clearCustomWords } from '../lib/customWordDb'
 import { clearCetExamData } from '../lib/cetExamDb'
 import { hydrateCulture, hydrateLibrary } from '../lib/bigText'
 import type { LiteraryBook } from '../literaryTypes'
@@ -238,6 +239,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void clearVisionCache()
     /** [阶段 2] 离线词库包独立库一并清空（元数据/词条/断点记录三表，不新增 localStorage 键） */
     void clearOfflinePacks()
+    /** [自定义词库] 独立库两表一并清空（词库元数据/词条，不新增 localStorage 键） */
+    void clearCustomWords()
     /** [CET 历年真题] 独立库三表一并清空，不新增 localStorage 键 */
     void clearCetExamData()
     setData(structuredClone(DEFAULT_DATA))

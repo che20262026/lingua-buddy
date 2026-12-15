@@ -22,6 +22,9 @@ const DAY = 24 * 60 * 60 * 1000
 
 /** 新词首次学完（S4 结算）后进入阶梯第 0 级，10 分钟后首复 */
 export function initProgress(entry: WordEntry, origin: WordProgress['origin'], now = Date.now()): WordProgress {
+  /** [自定义词库·阶段 4] 从 tags[1]='custom:<bookId>' 读出可选 source，供阶段 3 精确清理进度。
+   *  WordProgress 在冻结类型中无 source 字段，用可选断言写，内置/包词条不含该 tag → 零影响。 */
+  const customTag = (entry.tags || []).find((t) => typeof t === 'string' && t.startsWith('custom:'))
   return {
     word: entry.word.toLowerCase(),
     // makeWord 把 deckId 放在 tags[0]
@@ -37,7 +40,8 @@ export function initProgress(entry: WordEntry, origin: WordProgress['origin'], n
     correctStreak: 0,
     // [多语言] 排程带语言标记；旧词库 entry.language 缺省视为 en，旧数据零迁移
     language: entry.language ?? 'en',
-  }
+    ...(customTag ? { source: customTag } : {}),
+  } as WordProgress
 }
 
 /** 复习一次：correct=true 前进；correct=false 只回退一级（不清零、不低于 0） */
