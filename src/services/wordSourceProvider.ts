@@ -68,7 +68,9 @@ export function lexiconToWordEntry(e: LexiconEntry, deckId: DeckId): WordEntry {
     pos: e.pos || '',
     meaningZh: e.senses[0]?.def || '',
     meaningEn: e.senses[0]?.defEn || '',
-    tags: [deckId, source, ...(e.tags || [])],
+    // tags[0]=deckId、tags[1]=pack:lang:level 逐字不变（冻结断言锁）；
+    // packid:<packId> 追加在末尾，供 initProgress 写可选 source='pack:<id>' 做精确进度统计
+    tags: [deckId, source, ...(e.tags || []), ...(e.packId ? [`packid:${e.packId}`] : [])],
     cefr: (['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].includes(e.level) ? e.level : 'B1') as WordEntry['cefr'],
     examples: (e.senses[0]?.examples || []).map((s) => s.split(' — ')[0]),
     imageQuery: `simple illustration for ${e.lemma}`,

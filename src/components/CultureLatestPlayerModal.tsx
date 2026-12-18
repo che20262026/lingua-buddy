@@ -4,7 +4,7 @@
  * 合规与降级：
  *  1. iframe src 只允许 cultureLatestService 校验过的官方 embed 域名；
  *  2. embedUrl 为空（原作者未开放嵌入 / 权限未确认）→ 直接降级海报 + 外链；
- *  3. 8 秒内未 onLoad 或 iframe onError → 自动降级，绝不白屏；
+ *  3. 4 秒内未 onLoad 或 iframe onError → 自动降级，绝不白屏；
  *  4. 不用原生 dialog 元素（jsdom 未实现 showModal），用 div + role=dialog；
  *  5. Esc 关闭 / 遮罩轻关闭 / overscroll-behavior 防滚动穿透 / 焦点落关闭按钮；
  *  6. 本组件必须挂在 animate-in 容器之外，避免 transform 破坏 fixed 定位。
@@ -17,7 +17,7 @@ import { Icon } from './ui'
 
 type PlayerState = 'loading' | 'playing' | 'failed'
 
-const IFRAME_TIMEOUT_MS = 8000
+const IFRAME_TIMEOUT_MS = 4000
 
 const PLATFORM_LABEL: Record<CultureLatestItem['sourcePlatform'], string> = {
   ted: 'TED',
@@ -121,7 +121,7 @@ export function CultureLatestPlayerModal({
                   src={item.embedUrl}
                   title={item.title}
                   className="h-full w-full"
-                  allow="fullscreen; encrypted-media; picture-in-picture"
+                  allow="accelerometer; autoplay; encrypted-media; fullscreen; picture-in-picture; web-share"
                   allowFullScreen
                   referrerPolicy="strict-origin-when-cross-origin"
                   onLoad={onIframeLoad}

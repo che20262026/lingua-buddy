@@ -25,6 +25,10 @@ export function initProgress(entry: WordEntry, origin: WordProgress['origin'], n
   /** [自定义词库·阶段 4] 从 tags[1]='custom:<bookId>' 读出可选 source，供阶段 3 精确清理进度。
    *  WordProgress 在冻结类型中无 source 字段，用可选断言写，内置/包词条不含该 tag → 零影响。 */
   const customTag = (entry.tags || []).find((t) => typeof t === 'string' && t.startsWith('custom:'))
+  /** [统一当前词库] 包词条 tags 末尾 packid:<id> → 可选 source='pack:<id>'，供按包精确统计进度；
+   *  内置/旧包无该 tag → source 保持 undefined，零影响（冻结断言锁）。 */
+  const packTag = (entry.tags || []).find((t) => typeof t === 'string' && t.startsWith('packid:'))
+  const packSource = packTag ? `pack:${packTag.slice('packid:'.length)}` : undefined
   return {
     word: entry.word.toLowerCase(),
     // makeWord 把 deckId 放在 tags[0]
@@ -41,6 +45,7 @@ export function initProgress(entry: WordEntry, origin: WordProgress['origin'], n
     // [多语言] 排程带语言标记；旧词库 entry.language 缺省视为 en，旧数据零迁移
     language: entry.language ?? 'en',
     ...(customTag ? { source: customTag } : {}),
+    ...(!customTag && packSource ? { source: packSource } : {}),
   } as WordProgress
 }
 

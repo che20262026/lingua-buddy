@@ -25,6 +25,7 @@ import {
   enrichWords, mergeEnrichment, type EnrichProgress,
 } from '../services/customWordbookService'
 import { startCustomBookSession } from '../lib/wordLabFlow'
+import { isCurrentDeck, setCurrentDeck } from '../lib/currentDeck'
 import { installOfflineWordSource } from '../services/wordSourceProvider'
 import { Chip, Icon, Modal, ProgressBar, SectionTitle } from './ui'
 
@@ -280,8 +281,14 @@ export function CustomWordbookLibrary({ lang }: { lang: 'en' | 'ru' }) {
         ...prev,
         wordProgress: pruneCustomProgress(prev.wordProgress, target.id),
         // 删除的正是当前自定义库则清掉选择，词场首页安全回退到内置/包词源
-        deckSelection: prev.deckSelection.customBookId === target.id
-          ? { ...prev.deckSelection, customBookId: undefined }
+        deckSelection: (prev.deckSelection.customBookId === target.id
+          || prev.deckSelection.current?.source === 'custom' && prev.deckSelection.current.bookId === target.id)
+          ? {
+            ...prev.deckSelection,
+            customBookId: undefined,
+            current: prev.deckSelection.current?.source === 'custom'
+              && prev.deckSelection.current.bookId === target.id ? undefined : prev.deckSelection.current,
+          }
           : prev.deckSelection,
       }))
       setManageError('')
@@ -379,12 +386,19 @@ export function CustomWordbookLibrary({ lang }: { lang: 'en' | 'ru' }) {
     void startCustomBookSession(app, { id: book.id })
   }, [app])
 
-  /** 设为当前：装词源 + 记入 deckSelection.customBookId + 0XP 幂等标记（复用现有键，不新增 localStorage） */
+  /** 设为当前：装词源 + 写统一引用（source=custom + 真实书名/语言/词数）+ 0XP 幂等标记（复用现有键） */
   const activateBook = useCallback(async (book: CustomWordbook) => {
     await installOfflineWordSource().catch(() => {})
     app.update((prev) => ({
       ...prev,
-      deckSelection: { ...prev.deckSelection, customBookId: book.id, pickedAt: Date.now() },
+      deckSelection: setCurrentDeck(prev.deckSelection, {
+        source: 'custom',
+        bookId: book.id,
+        lang: book.lang === 'ru' ? 'ru' : 'en',
+        name: book.name,
+        level: '',
+        wordCount: book.wordCount,
+      }),
     }))
     app.awardXp({
       id: `wordlab:custom:${book.id}:selected`,
@@ -729,7 +743,7 @@ export function CustomWordbookLibrary({ lang }: { lang: 'en' | 'ru' }) {
                           </p>
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             <Chip tone="brand" className="!px-2 !py-0.5 !text-[10px]">source: custom</Chip>
-                            {app.data.deckSelection.customBookId === book.id && (
+                            {isCurrentDeck(app.data.deckSelection, 'custom', book.id) && (
                               <Chip tone="mint" className="!px-2 !py-0.5 !text-[10px]">当前词库</Chip>
                             )}
                             <Chip tone="slate" className="!px-2 !py-0.5 !text-[10px]">v{book.schemaVersion}</Chip>
@@ -769,7 +783,7 @@ export function CustomWordbookLibrary({ lang }: { lang: 'en' | 'ru' }) {
                         <button type="button" data-testid={`custombook-select-${book.id}`}
                           onClick={() => { void activateBook(book) }}
                           className="btn-ghost min-h-[44px] !py-2 !text-[11px]">
-                          {app.data.deckSelection.customBookId === book.id ? '已设为当前' : '设为当前'}
+                          {isCurrentDeck(app.data.deckSelection, 'custom', book.id) ? '已设为当前' : '设为当前'}
                         </button>
                         <button type="button" data-testid={`custombook-more-${book.id}`}
                           onClick={() => { void openManage(book.id) }}

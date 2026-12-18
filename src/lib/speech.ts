@@ -803,6 +803,8 @@ export async function startRecording(opts: {
   onError: (message: string) => void
   /** [手动模式·兼容字段] 不再产生自动停止；录音只由 handle.stop() 结束 */
   maxMs?: number
+  /** [S2.5 统一采集层] 最长录音时长(ms)，到点自动 stop；0/不传 = 无上限（俄语等其它入口保持现状） */
+  maxDurationMs?: number
 }): Promise<RecordingHandle | null> {
   if (!recordingSupported()) {
     opts.onError('当前环境不支持本地录音（需要 getUserMedia + MediaRecorder），请改用文本输入。')
@@ -834,8 +836,10 @@ export async function startRecording(opts: {
   const chunks: BlobPart[] = []
   const startedAt = Date.now()
   let done = false
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
 
   const release = () => {
+    if (deadlineTimer !== undefined) { clearTimeout(deadlineTimer); deadlineTimer = undefined }
     // 互斥：麦克风释放后，TTS 才被允许重新发声
     setMicActive(false)
     try { stream.getTracks().forEach((t) => t.stop()) } catch { /* 忽略 */ }
@@ -868,13 +872,14 @@ export async function startRecording(opts: {
   // 互斥：录音一启动就占用麦克风，TTS 必须闭嘴
   setMicActive(true)
 
-  /* 手动模式：没有 maxMs 自动停止定时器——录音一直开到用户点「停止」。
-     浏览器原生可能在后台挂起 MediaRecorder，但那属于环境故障，由 onerror 处理，
-     绝不「到点自动提交」。 */
-
-  return {
+  /* 手动模式：没有 maxMs 自动停止定时器（不传 maxDurationMs 时）——录音一直开到用户点「停止」
+     （俄语 S2.5 / 听写 / 诊断等既有入口行为逐字不变）。
+     仅当显式传入 maxDurationMs>0（英语 S2.5 传 10000）时，采集层到点自动 stop，
+     且这是唯一的自动截止；浏览器后台挂起 MediaRecorder 属环境故障，由 onerror 处理。 */
+  const handle: RecordingHandle = {
     stop: () => {
       if (done) return
+      if (deadlineTimer !== undefined) { clearTimeout(deadlineTimer); deadlineTimer = undefined }
       try { if (recorder.state !== 'inactive') recorder.stop(); else finish(true) }
       catch { finish(true) }
     },
@@ -885,6 +890,10 @@ export async function startRecording(opts: {
       try { if (recorder.state !== 'inactive') recorder.stop() } catch { /* 忽略 */ }
     },
   }
+  if (opts.maxDurationMs && opts.maxDurationMs > 0) {
+    deadlineTimer = setTimeout(() => { handle.stop() }, opts.maxDurationMs)
+  }
+  return handle
 }
 
 /* ---------------- 双通道采集：录音 + 同时转文字 ---------------- */

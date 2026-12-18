@@ -10,11 +10,14 @@ import {
   installOfflineWordSource, queryLexiconPrefix, lexiconToWordEntry, levelToDeckId,
 } from '../services/wordSourceProvider'
 import type { CustomWord, CustomWordbook } from '../lib/customWordDb'
-import { listCustomWords } from '../lib/customWordDb'
+import { listCustomWords, getCustomBook } from '../lib/customWordDb'
 import {
   customWordDeckId, customWordToWordEntry, isLearnableCustomWord,
 } from '../services/customWordSource'
 import { advanceProgress, initProgress } from './wordScheduler'
+import {
+  builtinRef, setCurrentDeck, packProgressTag,
+} from './currentDeck'
 import { todayKey } from './storage'
 import { uid } from './utils'
 import type { DeckId, WordEntry, WordDailyQuota, WordError, WordSessionDraft } from '../wordLabTypes'
@@ -70,7 +73,7 @@ export async function startWordSession(
   }
   app.update((prev) => ({
     ...prev,
-    deckSelection: { activeDeckId: deckId, pickedAt: Date.now() },
+    deckSelection: setCurrentDeck(prev.deckSelection, builtinRef(deckId), deckId),
     wordSessionDraft: draft,
   }))
   app.navigate('wordSession')
@@ -85,7 +88,10 @@ export async function startWordSession(
  */
 export async function startPackSession(
   app: Pick<AppContextValue, 'data' | 'update' | 'navigate' | 'notify'>,
-  pack: { id: string; lang: 'en' | 'ru'; level: string; legacyDeck?: string },
+  pack: {
+    id: string; lang: 'en' | 'ru'; level: string; legacyDeck?: string
+    title?: string; count?: number
+  },
 ): Promise<void> {
   const remaining = remainingQuota(app.data.wordDailyQuota)
   if (remaining <= 0) {
@@ -125,7 +131,15 @@ export async function startPackSession(
   }
   app.update((prev) => ({
     ...prev,
-    deckSelection: { activeDeckId: deckId, pickedAt: Date.now() },
+    // 统一引用：展示用真实 pack.id；deckId 只作取词归档 tags[0]，不再冒充当前词库名
+    deckSelection: setCurrentDeck(prev.deckSelection, {
+      source: 'offline',
+      bookId: pack.id,
+      lang: pack.lang,
+      name: pack.title || `${pack.level} 词库`,
+      level: pack.level,
+      wordCount: pack.count,
+    }, deckId),
     wordSessionDraft: draft,
   }))
   app.navigate('wordSession')
@@ -143,7 +157,7 @@ export async function startPackSession(
  */
 export async function startCustomBookSession(
   app: Pick<AppContextValue, 'data' | 'update' | 'navigate' | 'notify'>,
-  book: Pick<CustomWordbook, 'id'>,
+  book: Pick<CustomWordbook, 'id'> & Partial<Pick<CustomWordbook, 'name' | 'lang' | 'wordCount'>>,
 ): Promise<void> {
   const remaining = remainingQuota(app.data.wordDailyQuota)
   if (remaining <= 0) {
@@ -184,9 +198,25 @@ export async function startCustomBookSession(
     step: 'guess',
     records: [],
   }
+  // 元数据缺失时从 IndexedDB 补（冒烟/直调只传 id 也能拿到真实书名）
+  let meta = book
+  if (!meta.name || !meta.lang || meta.wordCount == null) {
+    try {
+      const stored = await getCustomBook(book.id)
+      if (stored) meta = { ...stored, ...book }
+    } catch { /* 降级：用调用方传入的最小信息 */ }
+  }
+  const customLang = meta.lang === 'ru' ? 'ru' : 'en'
   app.update((prev) => ({
     ...prev,
-    deckSelection: { activeDeckId: deckId, pickedAt: Date.now() },
+    deckSelection: setCurrentDeck(prev.deckSelection, {
+      source: 'custom',
+      bookId: book.id,
+      lang: customLang,
+      name: meta.name || '自定义词库',
+      level: '',
+      wordCount: meta.wordCount,
+    }, deckId),
     wordSessionDraft: draft,
   }))
   app.navigate('wordSession')

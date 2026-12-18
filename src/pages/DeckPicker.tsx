@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { DECK_IDS, DECK_META, CHINA_DECK_IDS, RUSSIAN_DECK_IDS_ALL } from '../data/wordDecks'
 import { remainingQuota, startWordSession } from '../lib/wordLabFlow'
+import { builtinRef, isCurrentDeck, setCurrentDeck } from '../lib/currentDeck'
 import { WordPackLibrary } from '../components/WordPackLibrary'
 import { CustomWordbookLibrary } from '../components/CustomWordbookLibrary'
 import { Card, Chip, Icon, SectionTitle } from '../components/ui'
@@ -16,7 +17,6 @@ export function DeckPicker() {
   const app = useApp()
   const { data } = app
   const [tab, setTab] = useState<'builtin' | 'packs' | 'custom'>('builtin')
-  const active = data.deckSelection.activeDeckId
   const remaining = remainingQuota(data.wordDailyQuota)
   const quotaFull = remaining <= 0
   /** [多语言] 俄语词库区块只在当前语言为 ru 时显示；英语 7 库区块原样不动 */
@@ -61,7 +61,7 @@ export function DeckPicker() {
           {DECK_IDS.map((id: DeckId) => {
             const meta = DECK_META[id]
             const learned = counts[id] || 0
-            const selected = active === id
+            const selected = isCurrentDeck(data.deckSelection, 'builtin', id)
             return (
               <div key={id}
                 className={`rounded-2xl border p-3.5 transition ${selected ? 'border-brand-300 bg-brand-50/60' : 'border-white/80 bg-white/70'}`}>
@@ -84,7 +84,7 @@ export function DeckPicker() {
                     <Icon name="cards" size={13} />{quotaFull ? '今日已满' : '开始学习'}
                   </button>
                   <button type="button" onClick={() => {
-                    app.update((prev) => ({ ...prev, deckSelection: { activeDeckId: id, pickedAt: Date.now() } }))
+                    app.update((prev) => ({ ...prev, deckSelection: setCurrentDeck(prev.deckSelection, builtinRef(id), id) }))
                     /** [成长系统] 选库是 0 XP 标记事件，只驱动「换一片矿区」等广度成就 */
                     app.awardXp({
                       id: `wordlab:deck:${id}:selected`,
@@ -108,7 +108,7 @@ export function DeckPicker() {
             {RUSSIAN_DECK_IDS_ALL.map((id: DeckId) => {
               const meta = DECK_META[id]
               const learned = counts[id] || 0
-              const selected = active === id
+              const selected = isCurrentDeck(data.deckSelection, 'builtin', id)
               return (
                 <div key={id} data-testid={`russian-deck-${id}`}
                   className={`rounded-2xl border p-3.5 transition ${selected ? 'border-brand-300 bg-brand-50/60' : 'border-white/80 bg-white/70'}`}>
@@ -129,7 +129,7 @@ export function DeckPicker() {
                       <Icon name="cards" size={13} />{quotaFull ? '今日已满' : '开始学习'}
                     </button>
                     <button type="button" onClick={() => {
-                      app.update((prev) => ({ ...prev, deckSelection: { activeDeckId: id, pickedAt: Date.now() } }))
+                      app.update((prev) => ({ ...prev, deckSelection: setCurrentDeck(prev.deckSelection, builtinRef(id), id) }))
                       app.notify(`已切换到「${meta.name}」`)
                     }} className="btn-ghost !py-2 !text-[11px]">设为当前</button>
                   </div>
@@ -149,7 +149,7 @@ export function DeckPicker() {
           {CHINA_DECK_IDS.map((id: DeckId) => {
             const meta = DECK_META[id]
             const learned = counts[id] || 0
-            const selected = active === id
+            const selected = isCurrentDeck(data.deckSelection, 'builtin', id)
             return (
               <div key={id} data-testid={`china-pack-${id}`}
                 className={`rounded-2xl border p-3.5 transition ${selected ? 'border-brand-300 bg-brand-50/60' : 'border-white/80 bg-white/70'}`}>

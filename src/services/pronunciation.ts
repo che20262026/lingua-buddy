@@ -382,7 +382,7 @@ export function resetPronunciationRecognizer(): void { recognizer = browserRecog
 /* ---------------- 一次跟读尝试（Mock / 真实，统一出口） ---------------- */
 
 export type ReadAloudOutcome =
-  | { kind: 'result'; coverage: PronunciationCoverage; durationMs: number; mock: boolean }
+  | { kind: 'result'; coverage: PronunciationCoverage; durationMs: number; mock: boolean; /** 声音较小时仅提示、不阻断出分 */ notice?: string }
   /** 不计入重试次数 */
   | { kind: 'tooShort' | 'silent' | 'cancelled'; message: string }
   /** 降级为自评跟读，不伪造识别结果 */
@@ -399,6 +399,8 @@ export interface ReadAloudAttemptOptions {
   now?: () => number
   maxMs?: number
   mockDelayMs?: number
+  /** [S2.5 手动模式] Mock 演示也由用户点停止才结算；不传时保留 1.5s 自动结算（服务层单测用） */
+  manualStop?: boolean
 }
 
 export interface ReadAloudAttemptHandle {
@@ -474,11 +476,13 @@ export function startReadAloudAttempt(opts: ReadAloudAttemptOptions): ReadAloudA
     })
   }
 
-  /* ---- Mock：不碰麦克风、不发网络、不伪造真实识别 ---- */
+  /* ---- Mock：不碰麦克风、不发网络、不伪造真实识别 ----
+     [S2.5 手动模式] manualStop=true 时（组件演示路径）不设自动定时器，
+     点停止才结算；不传时保留旧 1.5s 自动结算（服务层单测与既有断言用）。 */
   if (opts.mode === 'mock') {
     opts.onStatus?.('recognizing')
-    timer = setTimeout(() => {
-      if (cancelled) { finish({ kind: 'cancelled', message: '' }); return }
+    const settleMock = () => {
+      if (settled || cancelled) { if (cancelled) finish({ kind: 'cancelled', message: '' }); return }
       const tokens = sentenceTokens(opts.sentence)
       const target = READ_ALOUD_POLICY.mockMinCoverage
         + rand() * (READ_ALOUD_POLICY.mockMaxCoverage - READ_ALOUD_POLICY.mockMinCoverage)
@@ -492,10 +496,13 @@ export function startReadAloudAttempt(opts: ReadAloudAttemptOptions): ReadAloudA
         durationMs: opts.mockDelayMs ?? READ_ALOUD_POLICY.mockDelayMs,
         mock: true,
       })
-    }, opts.mockDelayMs ?? READ_ALOUD_POLICY.mockDelayMs)
+    }
+    if (!opts.manualStop) {
+      timer = setTimeout(settleMock, opts.mockDelayMs ?? READ_ALOUD_POLICY.mockDelayMs)
+    }
     return {
       result,
-      stop: () => { manualStop = true },
+      stop: () => { manualStop = true; settleMock() },
       cancel: () => { cancelled = true; finish({ kind: 'cancelled', message: '' }) },
     }
   }
@@ -657,10 +664,9 @@ export function startMediaReadAloudAttempt(
           finish({ kind: 'tooShort', message: '没听清，再试一次（这次录音太短了）。' })
           return
         }
-        if (meter && meter.peak < READ_ALOUD_POLICY.silenceRms) {
-          finish({ kind: 'silent', message: FAILURE_HINT.silent })
-          return
-        }
+        /* [手动模式] 静音只提示、不自动停止、不阻断出分：
+           只要用户点停止或录满 10 秒，一律送 ASR 走词级比对；音量小只在结果里带一句温和提示。 */
+        const quiet = Boolean(meter && meter.peak < READ_ALOUD_POLICY.silenceRms)
         opts.onStatus?.('recognizing')
         try {
           const out = await transcribe(blob)
@@ -673,6 +679,7 @@ export function startMediaReadAloudAttempt(
             coverage: compareCoverage(opts.sentence, out.text, false),
             durationMs: durationMs || Date.now() - startedAt,
             mock: false,
+            ...(quiet ? { notice: '声音有点小，若没读全可以再读一次。' } : {}),
           })
         } catch {
           finish({ kind: 'degrade', failure: 'empty', message: FAILURE_HINT.empty })
@@ -681,6 +688,9 @@ export function startMediaReadAloudAttempt(
       onError: (message) => {
         finish({ kind: 'degrade', failure: 'denied', message: message || FAILURE_HINT.denied })
       },
+      /* [统一采集层] 10 秒自动停止下沉到 speech.ts:startRecording，
+         maxMs 同时保留作服务层兜底（注入 record 的测试仍据此断言到点 stop）。 */
+      maxDurationMs: maxMs,
     })
     if (!rec) {
       finish({ kind: 'degrade', failure: 'denied', message: FAILURE_HINT.denied })

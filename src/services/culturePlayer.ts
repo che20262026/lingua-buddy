@@ -108,6 +108,84 @@ export function hostOf(url: string): string {
   try { return new URL(url).hostname.toLowerCase() } catch { return '' }
 }
 
+/* ---------------------------------------------------------------- *
+ * [手机黑屏修复] 官方嵌入源轻量探活
+ *
+ * 只做「网络层是否可达」判断，不读跨域内容、不抓流、不下载：
+ *  - 用 no-cors fetch，opaque 响应也算「网络可达」（浏览器不暴露状态码）；
+ *  - AbortController 超时即判定不可达；
+ *  - 仅探测已经过白名单校验的官方 embed URL，绝不允许传入任意地址。
+ * 跨 bundle 注入点 globalThis.__LINGUA_EMBED_PROBE_FETCH__ 供冒烟测试替身使用
+ * （同一全局在 esbuild 单测 bundle 与 Vite 应用 bundle 之间共享）。
+ * ---------------------------------------------------------------- */
+
+/** 探活超时：与 UI 提示的「3–5 秒」保持一致 */
+export const EMBED_PROBE_TIMEOUT_MS = 4000
+
+/** fetch 替身的最小签名；返回 opaque Response 或任意非抛错值都视为可达 */
+export type EmbedProbeFetcher = (input: string, init?: {
+  mode?: 'no-cors'
+  signal?: AbortSignal
+  cache?: 'no-store'
+}) => Promise<unknown>
+
+/**
+ * 备用官方嵌入 URL：同一 embedId 换用白名单里的另一个官方 host。
+ * YouTube 有 youtube-nocookie / youtube 两个官方域名 → 可切换；TED 只有一个 → 返回 null。
+ * 只在官方域名之间切换，不引入任何第三方或流地址。
+ */
+export function buildAlternateEmbedUrl(video: CultureVideo, pref: CaptionPreference): string | null {
+  const primary = buildOfficialEmbedUrl(video, pref)
+  if (!primary) return null
+  const platform = video.platform
+  const primaryHost = hostOf(primary)
+  const altHost = PLATFORM_POLICIES[platform].allowedHosts
+    .find((h) => h !== primaryHost && OFFICIAL_EMBED_HOSTS[h] === platform)
+  if (!altHost) return null
+  return primary.replace(`https://${primaryHost}/`, `https://${altHost}/`)
+}
+
+/**
+ * 官方嵌入源可达性探活（纯逻辑，可单测）。
+ * @returns true = 网络可达（opaque 也算）/ false = 超时或网络错误 → UI 自动降级
+ */
+export async function probeEmbedReachability(
+  url: string | null,
+  options: { timeoutMs?: number; fetcher?: EmbedProbeFetcher } = {},
+): Promise<boolean> {
+  if (!url) return false
+  // 只允许探测官方白名单 embed 域名（复用现有 host 表，杜绝任意 URL 探测）
+  const platform = OFFICIAL_EMBED_HOSTS[hostOf(url)]
+  if (!platform || !PLATFORM_POLICIES[platform].allowedHosts.includes(hostOf(url))) return false
+  const fetcher = options.fetcher
+    ?? (globalThis as unknown as { __LINGUA_EMBED_PROBE_FETCH__?: EmbedProbeFetcher }).__LINGUA_EMBED_PROBE_FETCH__
+    ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch : null)
+  if (!fetcher) return true // 无 fetch 能力（老浏览器/jsdom）时不误判，交给 onError + 兜底计时器
+  const timeoutMs = options.timeoutMs ?? EMBED_PROBE_TIMEOUT_MS
+  const controller = new AbortController()
+  // 双保险：signal 通知 fetch 中断 + 独立超时 Promise 保证「不监听 signal 的替身」也能出结论
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+      reject(new Error('embed probe timeout'))
+    }, timeoutMs)
+  })
+  try {
+    await Promise.race([
+      fetcher(url, { mode: 'no-cors', signal: controller.signal, cache: 'no-store' }),
+      timeoutPromise,
+    ])
+    return !timedOut
+  } catch {
+    return false
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /** 生成的嵌入 URL 是否合规：官方 host + 无下载特征 + 视口达标 */
 export function isCompliantEmbed(url: string | null, platform: VideoPlatform): boolean {
   if (!url) return false

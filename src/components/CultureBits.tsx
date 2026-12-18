@@ -6,7 +6,7 @@
  * 不在 iframe 上叠任何遮挡层（加载/失败态都是「替换」而非「覆盖」）。
  * ================================================================ */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   BackgroundCard, CaptionPreference, CulturalTheme, CultureVideo,
@@ -14,7 +14,8 @@ import type {
 } from '../cultureTypes'
 import { PLATFORM_POLICIES } from '../data/cultureSeed'
 import {
-  buildOfficialEmbedUrl, fallbackLabel, PLAYER_VIEWPORT,
+  buildOfficialEmbedUrl, buildAlternateEmbedUrl, fallbackLabel, PLAYER_VIEWPORT,
+  EMBED_PROBE_TIMEOUT_MS, probeEmbedReachability,
 } from '../services/culturePlayer'
 import { cn } from '../lib/utils'
 import { speak } from '../lib/speech'
@@ -126,9 +127,46 @@ export function OfficialEmbedPlayer({ video, captionPreference }: {
   video: CultureVideo
   captionPreference: CaptionPreference
 }) {
-  const [mode, setMode] = useState<'idle' | 'playing' | 'failed'>('idle')
+  const [mode, setMode] = useState<'idle' | 'playing' | 'probing' | 'failed'>('idle')
+  const [useAlternate, setUseAlternate] = useState(false)
+  const [probeFailed, setProbeFailed] = useState(false)
+  const probeTimerRef = useRef<number | undefined>(undefined)
+  const aliveRef = useRef(true)
   const embedUrl = buildOfficialEmbedUrl(video, captionPreference)
-  const canEmbed = Boolean(embedUrl)
+  const alternateUrl = buildAlternateEmbedUrl(video, captionPreference)
+  const activeUrl = (useAlternate ? alternateUrl : null) || embedUrl
+  const canEmbed = Boolean(activeUrl)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
+    }
+  }, [])
+
+  /** 探活：no-cors fetch，网络不可达 / 超时 → 自动降级，不让用户看死黑屏 */
+  const runProbe = (url: string) => {
+    if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
+    probeTimerRef.current = window.setTimeout(() => {
+      // 兜底：即使 fetch 替身不触发 abort，也保证 4 秒内给出结论
+      if (aliveRef.current) { setProbeFailed(true); setMode('failed') }
+    }, EMBED_PROBE_TIMEOUT_MS)
+    void probeEmbedReachability(url).then((ok) => {
+      if (!aliveRef.current) return
+      if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
+      if (!ok) { setProbeFailed(true); setMode('failed'); return }
+      setMode((m) => (m === 'probing' ? 'playing' : m))
+    })
+  }
+
+  const startPlayback = (alternate = false) => {
+    setUseAlternate(alternate)
+    setProbeFailed(false)
+    setMode('probing')
+    const url = (alternate ? alternateUrl : null) || embedUrl
+    if (url) runProbe(url)
+  }
 
   const openOriginal = () => {
     try { window.open(video.watchUrl, '_blank', 'noopener,noreferrer') } catch { /* 弹窗被拦时下方仍显示链接 */ }
@@ -176,8 +214,8 @@ export function OfficialEmbedPlayer({ video, captionPreference }: {
             style={{ minHeight: PLAYER_VIEWPORT.minHeight }}>
             <span className="text-5xl" aria-hidden="true">{video.emblem}</span>
             <p className="en-text max-w-[80%] truncate text-sm font-bold">{video.title}</p>
-            <button type="button" onClick={() => setMode('playing')}
-              className="flex items-center gap-2 rounded-2xl bg-white/95 px-4 py-2 text-xs font-bold text-brand-600 shadow-card transition hover:bg-white">
+            <button type="button" onClick={() => startPlayback(false)}
+              className="flex min-h-[44px] items-center gap-2 rounded-2xl bg-white/95 px-4 py-2 text-xs font-bold text-brand-600 shadow-card transition hover:bg-white">
               <Icon name="play" size={15} />加载官方播放器
             </button>
             <p className="max-w-[85%] text-center text-[10px] leading-relaxed text-white/85">
@@ -186,22 +224,32 @@ export function OfficialEmbedPlayer({ video, captionPreference }: {
           </div>
         )}
 
-        {mode === 'playing' && (
+        {(mode === 'playing' || mode === 'probing') && (
           /* 播放器区域：没有任何覆盖层，控件与广告完全交给平台 */
           <iframe
             data-official-embed="true"
-            data-embed-host={new URL(embedUrl!).hostname}
+            data-embed-host={new URL(activeUrl!).hostname}
+            data-probe-state={mode === 'probing' ? 'pending' : 'ok'}
             title={`${video.title} · ${PLATFORM_POLICIES[video.platform].label} 官方播放器`}
-            src={embedUrl!}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            src={activeUrl!}
+            allow="accelerometer; autoplay; encrypted-media; fullscreen; picture-in-picture; web-share; clipboard-write; gyroscope"
             allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"
-            loading="lazy"
             className="block w-full border-0"
             style={{
               minWidth: PLAYER_VIEWPORT.minWidth,
               minHeight: PLAYER_VIEWPORT.minHeight,
               aspectRatio: PLAYER_VIEWPORT.aspect,
+            }}
+            onLoad={() => {
+              // iframe 的 load 不等于「视频可播」（错误页也会 load），
+              // 但 load 到达说明网络层通了 → 撤销兜底计时器，保留探活结论
+              if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
+              if (aliveRef.current) setMode((m) => (m === 'probing' ? 'playing' : m))
+            }}
+            onError={() => {
+              if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current)
+              if (aliveRef.current) setMode('failed')
             }}
           />
         )}
@@ -209,9 +257,11 @@ export function OfficialEmbedPlayer({ video, captionPreference }: {
         {mode === 'failed' && (
           <div className="flex flex-col items-center justify-center gap-2 bg-slate-100 py-10" style={{ minHeight: PLAYER_VIEWPORT.minHeight }}>
             <Icon name="info" size={26} className="text-coral-500" />
-            <p className="text-xs font-bold text-ink">官方播放器没能加载</p>
+            <p className="text-xs font-bold text-ink">当前内嵌源在手机网络不可用</p>
             <p className="max-w-[85%] text-center text-[11px] leading-relaxed text-muted">
-              可能是网络或平台限制。请在原平台观看；应用不会尝试下载或改换播放地址。
+              {probeFailed
+                ? '官方播放器网络探活超时或被拦截，已自动为你停止等待。应用不会下载或抓流，可重试或到原平台观看。'
+                : '官方播放器没能加载。可能是网络或平台限制；应用不会尝试下载或改换播放地址。'}
             </p>
           </div>
         )}
@@ -223,17 +273,21 @@ export function OfficialEmbedPlayer({ video, captionPreference }: {
           <Icon name="info" size={13} className="shrink-0 text-brand-500" />
           官方嵌入 · 视口 ≥ 200×200 · 不遮挡控件 · 字幕由平台自带 CC 提供
         </div>
-        <div className="flex shrink-0 gap-1.5">
-          {mode === 'playing' && (
-            <button type="button" onClick={() => setMode('failed')}
-              className="rounded-xl bg-slate-100 px-2.5 py-1.5 text-[10px] font-bold text-muted">加载失败？</button>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          {(mode === 'playing' || mode === 'probing') && (
+            <button type="button" onClick={() => { if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current); setMode('failed') }}
+              className="min-h-[44px] rounded-xl bg-slate-100 px-2.5 py-1.5 text-[10px] font-bold text-muted">加载失败？</button>
           )}
           {mode === 'failed' && (
-            <button type="button" onClick={() => setMode('playing')}
-              className="rounded-xl bg-brand-50 px-2.5 py-1.5 text-[10px] font-bold text-brand-600">重试</button>
+            <button type="button" onClick={() => startPlayback(false)}
+              className="min-h-[44px] rounded-xl bg-brand-50 px-2.5 py-1.5 text-[10px] font-bold text-brand-600">重试</button>
+          )}
+          {mode === 'failed' && alternateUrl && (
+            <button type="button" onClick={() => startPlayback(true)}
+              className="min-h-[44px] rounded-xl bg-mint-100 px-2.5 py-1.5 text-[10px] font-bold text-mint-600">切换备用源</button>
           )}
           <button type="button" onClick={openOriginal}
-            className="rounded-xl bg-brand-50 px-2.5 py-1.5 text-[10px] font-bold text-brand-600">在新窗口观看原页面</button>
+            className="min-h-[44px] rounded-xl bg-brand-50 px-2.5 py-1.5 text-[10px] font-bold text-brand-600">在新窗口观看原页面</button>
         </div>
       </div>
       <p className="mt-1.5 text-[10px] leading-relaxed text-muted">

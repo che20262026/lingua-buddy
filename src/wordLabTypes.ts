@@ -299,6 +299,17 @@ export interface DeckSelectionState {
   pickedAt?: number
   /** [自定义词库·阶段 4] 当前设为活跃的自定义词库 id；同一键内可选字段，旧数据零迁移、不新增 localStorage 键 */
   customBookId?: string
+  /** [统一当前词库] 带来源的统一引用；缺失即旧数据，由 currentDeck.resolveCurrentDeck 幂等回退。不新增 localStorage 键 */
+  current?: {
+    source: 'builtin' | 'offline' | 'custom'
+    bookId: string
+    lang: 'en' | 'ru'
+    name: string
+    level: string
+    wordCount?: number
+    emblem?: string
+    subtitle?: string
+  }
 }
 
 export const DEFAULT_DECK_SELECTION: DeckSelectionState = { activeDeckId: null }

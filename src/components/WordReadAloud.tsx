@@ -6,7 +6,7 @@ import {
   startReadAloudAttempt, startMediaReadAloudAttempt, toPronunciationResult, sentenceTokens,
   type PronunciationCoverage, type ReadAloudAttemptHandle, type MediaReadAloudAttemptHandle,
 } from '../services/pronunciation'
-import { speak, hasVoiceForLang } from '../lib/speech'
+import { speak, hasVoiceForLang, recordingSupported } from '../lib/speech'
 import { Card, Chip, Icon, SectionTitle } from './ui'
 
 /**
@@ -96,8 +96,9 @@ function WaveformBars({ level, mock, active }: { level: number; mock: boolean; a
 }
 
 export function WordReadAloud({ entry, sentence, settings, onContinue }: WordReadAloudProps) {
-  /** 默认走演示模式（应用默认 apiMode='mock'），零麦克风也能完整体验；用户可切真实识别 */
-  const [mockMode, setMockMode] = useState(settings.apiMode === 'mock')
+  /** [S2.5 统一录音] 默认走真录音（recordingSupported 时）；仅无 MediaRecorder 的环境（如 jsdom / 老浏览器）
+      落到演示模式。真实浏览器打开 S2.5 点录音即请求麦克风、10 秒上限、手动停止，与 apiMode 无关。 */
+  const [mockMode, setMockMode] = useState(() => !recordingSupported())
   const [expanded, setExpanded] = useState(settings.wordReadAloudExpanded)
   /** [单屏化] 听音设置默认折叠为 0 高度但 DOM 保留：录音麦克风才是本页主体 */
   const [showDetails, setShowDetails] = useState(false)
@@ -142,7 +143,7 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
     }
   }, [mockMode])
 
-  /** [手动模式] 已录时长正计时（只用于显示，读完由用户点停止，没有自动硬顶） */
+  /** [手动模式] 已录时长正计时（0:0X / 0:10；满 10 秒由采集层自动 stop，之前由用户点停止） */
   useEffect(() => {
     if (phase !== 'listening' && phase !== 'recognizing') {
       setSecondsLeft(0)
@@ -151,6 +152,7 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
     const id = setInterval(() => setSecondsLeft((s) => s + 1), 1000)
     return () => clearInterval(id)
   }, [phase])
+  const mmss = (s: number) => `0:${String(s).padStart(2, '0')}`
 
   const playSentence = (rate?: number) => {
     if (ruVoiceMissing) return
@@ -188,8 +190,8 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
     const onLevel = (v: number) => { if (aliveRef.current) setLevel(v) }
     const onStatus = (s: 'listening' | 'recognizing') => { if (aliveRef.current) setPhase(s) }
     const handle: ReadAloudAttemptHandle | MediaReadAloudAttemptHandle = mockMode
-      ? startReadAloudAttempt({ mode: 'mock', sentence, accent: settings.accent, onLevel, onStatus })
-      : startMediaReadAloudAttempt({ sentence, onLevel, onStatus })
+      ? startReadAloudAttempt({ mode: 'mock', sentence, accent: settings.accent, onLevel, onStatus, manualStop: true })
+      : startMediaReadAloudAttempt({ sentence, onLevel, onStatus, maxMs: 10000 })
     handleRef.current = handle
     void handle.result.then((outcome) => {
       if (!aliveRef.current) return
@@ -205,6 +207,8 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
           outcome.coverage,
           outcome.coverage.mock ? 'mock' : 'recognized',
         ))
+        /** [S2.5 静音只提示] 声音较小时照常出分，仅附一句温和提示，不阻断、不自动停 */
+        setNotice(outcome.notice || '')
         setSelfReported(false)
         setPhase('result')
         return
@@ -348,8 +352,8 @@ export function WordReadAloud({ entry, sentence, settings, onContinue }: WordRea
               : phase === 'result' ? 'border-mint-200 bg-mint-100/30' : 'border-white/80 bg-white/60'}`}>
           <WaveformBars level={level} mock={mockMode} active={phase === 'listening' || phase === 'recognizing'} />
           <p className="mt-1 text-center text-[11px] font-bold text-ink">
-            {phase === 'listening' ? `录音中 · 已录 ${secondsLeft} 秒 / 上限 ${Math.round(READ_ALOUD_POLICY.maxRecordingMs / 1000)} 秒，读完点停止`
-              : phase === 'recognizing' ? (mockMode ? '演示模式 · 模拟识别中…' : '正在整理听到的文字…')
+            {phase === 'listening' ? `录音中 ${mmss(secondsLeft)} / ${mmss(Math.round(READ_ALOUD_POLICY.maxRecordingMs / 1000))}，读完点停止 · 已录 ${secondsLeft} 秒`
+              : phase === 'recognizing' ? (mockMode ? '演示模式 · 点停止后出结果…' : '正在整理听到的文字…')
                 : phase === 'result' ? '这一遍读完啦'
                   : (mockMode ? '静态波形占位（演示模式不调用麦克风）' : '准备好了就点麦克风')}
           </p>

@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { startPackSession } from '../lib/wordLabFlow'
+import { isCurrentDeck, setCurrentDeck } from '../lib/currentDeck'
 import {
   listPackCatalog, downloadOfflinePack, listDownloaded, removeOfflinePack,
   type PackManifestItem, type PackProgress, type OfflinePackMeta,
@@ -116,6 +117,12 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
     await removeOfflinePack(p.id)
     // 删除后立刻把按钮退回「下载」，不等 IndexedDB 再绕一圈
     setDownloaded((prev) => prev.filter((x) => x.id !== p.id))
+    // 引用失效：删的正是当前包则清掉统一引用，首页安全回退内置（不按等级强映射）
+    app.update((prev) => {
+      const cur = prev.deckSelection.current
+      if (cur?.source !== 'offline' || cur.bookId !== p.id) return prev
+      return { ...prev, deckSelection: { ...prev.deckSelection, current: undefined } }
+    })
     refreshDownloaded()
     app.notify(`《${packTitle(p)}》已删除`)
   }
@@ -170,6 +177,7 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               {list.map((p) => {
                 const ready = readyIds.has(p.id)
+                const isCurrent = isCurrentDeck(app.data.deckSelection, 'offline', p.id)
                 const pg = progress[p.id]
                 const busy = !!pg && !['ready', 'error', 'paused'].includes(pg.status)
                 const pct = pg?.bytesTotal
@@ -183,7 +191,10 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
                         <Icon name="dictionary" size={17} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-black text-ink">{packTitle(p)}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-[12px] font-black text-ink">{packTitle(p)}</p>
+                          {isCurrent && <Chip tone="mint" className="!px-2 !py-0.5 !text-[10px]">当前词库</Chip>}
+                        </div>
                         <p className="mt-0.5 text-[10px] text-muted">
                           {p.count} 词 · {packSize(p)} · CEFR {p.level}
                         </p>
@@ -209,6 +220,20 @@ export function WordPackLibrary({ lang }: { lang: 'en' | 'ru' }) {
                             onClick={() => void startPackSession(app, p)}
                             className="btn-primary min-h-[44px] flex-1 !py-2 !text-[11px]">
                             <Icon name="play" size={13} />开始学习
+                          </button>
+                          <button type="button" data-testid={`wordpack-select-${p.id}`}
+                            onClick={() => {
+                              app.update((prev) => ({
+                                ...prev,
+                                deckSelection: setCurrentDeck(prev.deckSelection, {
+                                  source: 'offline', bookId: p.id, lang: p.lang,
+                                  name: packTitle(p), level: p.level, wordCount: p.count,
+                                }),
+                              }))
+                              app.notify(`已把《${packTitle(p)}》设为当前词库`)
+                            }}
+                            className="btn-ghost min-h-[44px] !py-2 !text-[11px]">
+                            {isCurrent ? '已设为当前' : '设为当前'}
                           </button>
                           <button type="button" data-testid={`wordpack-delete-${p.id}`}
                             onClick={() => void doRemove(p)}

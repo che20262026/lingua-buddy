@@ -463,6 +463,26 @@ try {
     && culturePlayer.captionParams('bilingual').cc_load_policy === '1',
   '字幕偏好只映射到官方播放器自带 CC，不下载字幕')
 
+  // [手机黑屏修复] 探活纯函数：可达/不可达/超时/非白名单/备用源
+  const probeUrl = embeddable[0].a.embedUrl
+  assert(culturePlayer.EMBED_PROBE_TIMEOUT_MS === 4000
+    && await culturePlayer.probeEmbedReachability(probeUrl, { fetcher: async () => ({ type: 'opaque' }) }) === true
+    && await culturePlayer.probeEmbedReachability(probeUrl, { fetcher: async () => { throw new Error('offline') } }) === false,
+  '探活：opaque 视为可达、网络抛错判不可达，超时阈值 4 秒')
+  assert(await culturePlayer.probeEmbedReachability('https://evil.example/embed/x', {
+    fetcher: async () => ({ ok: true }),
+  }) === false && await culturePlayer.probeEmbedReachability(null, {
+    fetcher: async () => ({ ok: true }),
+  }) === false,
+  '探活只探测白名单官方域名，非白名单 / 空 URL 直接判不可达')
+  const neverResolve = () => new Promise(() => {})
+  assert(await culturePlayer.probeEmbedReachability(probeUrl, { timeoutMs: 30, fetcher: neverResolve }) === false,
+  '探活超时（AbortController）能给出不可达结论，不让等待悬挂')
+  const ytEmbed = embeddable.find((x) => x.v.platform === 'youtube')
+  assert(ytEmbed && culturePlayer.buildAlternateEmbedUrl(ytEmbed.v, 'on')?.includes('www.youtube.com/embed/')
+    && culturePlayer.buildAlternateEmbedUrl(ytEmbed.v, 'on') !== culturePlayer.buildOfficialEmbedUrl(ytEmbed.v, 'on'),
+  '备用源只在官方白名单域名之间切换（YouTube 双域名），不引入第三方')
+
   // CuratorAgent：本地索引筛选 + 推荐理由 + 许可准入
   const cultureState = { seedVersion: cultureSeed.CULTURE_SEED_VERSION, videos: cultureVideos }
   const allItems = cultureCurator.filterVideos(cultureState, {}, { targetCefr: 'B1' })
@@ -2315,6 +2335,10 @@ window.__mountStep = (el, entry) => {
   fire(document.querySelector('[data-testid="culture-latest-player-modal"] button[aria-label="关闭视频播放器"]'))
   await tick(220)
 
+  /* [手机黑屏修复] 注入探活成功替身：jsdom 无真实网络，默认 fetch 会把官方 embed 判为不可达而误降级。
+     全局键跨 esbuild 单测 bundle 与 Vite 应用 bundle 共享（同 __LINGUA_REMOUNT__ 惯例）。 */
+  const savedProbeFetch = globalThis.__LINGUA_EMBED_PROBE_FETCH__
+  globalThis.__LINGUA_EMBED_PROBE_FETCH__ = async () => ({ ok: true, type: 'opaque' })
   click(/Try something new for 30 days/, '进入观看页')
   await tick(400)
   assert(bodyText().includes('WATCH · 观看与理解') && bodyText().includes('内容梗概（原创，非字幕）'),
@@ -2331,11 +2355,35 @@ window.__mountStep = (el, entry) => {
   assert(!document.querySelector('video[src]') && !document.querySelector('track')
     && document.querySelectorAll('[data-official-embed]').length === 1,
   '页面没有本地 <video> / <track>，视频流与字幕始终在平台侧')
+  const cwAllow = cwIframe.getAttribute('allow') || ''
+  assert(['autoplay', 'encrypted-media', 'fullscreen', 'picture-in-picture'].every((k) => cwAllow.includes(k))
+    && cwIframe.hasAttribute('allowfullscreen')
+    && cwIframe.getAttribute('referrerpolicy') === 'strict-origin-when-cross-origin'
+    && !cwIframe.hasAttribute('sandbox'),
+  '官方 iframe 已补齐 allow(含 fullscreen)/allowfullscreen/referrerpolicy，且无 sandbox 误拦')
+  assert(!cwIframe.hasAttribute('loading') || cwIframe.getAttribute('loading') !== 'lazy',
+  '官方 iframe 不再 loading=lazy（移动端视口外延迟加载会造成死黑屏）')
   assert(bodyText().includes('来源与署名') && bodyText().includes('CC BY-NC-ND 4.0')
     && bodyText().includes('Matt Cutts'), '观看页完整展示来源、许可与署名')
   assert(bodyText().includes('关键表达 · 短引用') && bodyText().includes('非视频字幕')
     && bodyText().includes('分段观看') && bodyText().includes('文化背景'),
   '只展示短引用、分段提示与文化背景，不展示完整字幕')
+
+  /* [手机黑屏修复] 运行时：探活失败 → 自动降级，给出重试/备用源/外链三个入口 */
+  globalThis.__LINGUA_EMBED_PROBE_FETCH__ = async () => { throw new Error('network unreachable') }
+  fire([...buttons()].find((b) => /加载失败？/.test(b.textContent || '')))
+  await tick(120)
+  assert(bodyText().includes('官方播放器没能加载') || bodyText().includes('当前内嵌源在手机网络不可用'),
+    '手动点「加载失败？」立即进入降级态（保留原入口）')
+  fire([...buttons()].find((b) => /^重试$/.test((b.textContent || '').trim())))
+  await tick(200)
+  assert(bodyText().includes('当前内嵌源在手机网络不可用')
+    && [...buttons()].some((b) => /^重试$/.test((b.textContent || '').trim()))
+    && [...buttons()].some((b) => /在新窗口观看原页面/.test(b.textContent || '')),
+  '探活失败自动降级：文案 + 重试 + 新窗口外链入口齐全，不让用户看死黑屏')
+  assert(!document.querySelector('iframe[data-official-embed="true"]'),
+    '自动降级后 iframe 被替换（不在黑屏上叠层），控件零遮挡')
+  globalThis.__LINGUA_EMBED_PROBE_FETCH__ = async () => ({ ok: true, type: 'opaque' })
 
   click(/加入复习队列/, '把一条短引用加进现有复习队列')
   await tick(160)
@@ -2596,11 +2644,16 @@ window.__mountStep = (el, entry) => {
       assert((JSON.parse(w.localStorage.getItem('lingua_profile') || '{}').xp || 0) === xpBeforeSkip,
         '跳过跟读不扣 XP、不阻塞 S3')
     } else {
+      /* [S2.5 手动模式] 演示录音也由用户点停止才结算，无 1.5s 自动截止 */
       click(/点击开始录音/, `第 ${i + 1} 个词开始演示跟读`)
-      await tick(1720)
+      await tick(60)
+      assert(!!document.querySelector('[data-testid="readaloud-stop"]'),
+        `第 ${i + 1} 个词：点开始后进入录音中态，等待用户手动停止`)
+      click(/录音中 · 读完点击停止/, `第 ${i + 1} 个词手动停止演示跟读`)
+      await tick(60)
       const ra1 = readAloudText()
       assert(/读到了 \d+\/\d+ 个词/.test(ra1) && ra1.includes('演示模式结果'),
-        `第 ${i + 1} 个词：反馈只报「读到了 X/Y 个词」，结果标注演示模式`)
+        `第 ${i + 1} 个词：手动停止后出结果，反馈只报「读到了 X/Y 个词」，标注演示模式`)
       assert([...document.querySelectorAll('[data-testid="read-aloud"] span')]
         .some((s) => (s.className || '').includes('bg-mint-100')),
       '识别到的词在例句中高亮为绿色')
@@ -2612,7 +2665,9 @@ window.__mountStep = (el, entry) => {
         assert(ra1.includes('不给分数') && !wlPro.FORBIDDEN_FEEDBACK.some((x) => ra1.includes(x)),
           '结果区明确说明不给分数、不做音素判断，且无禁用措辞')
         click(/再读一次/, '第 2 次跟读（验证重试上限）')
-        await tick(1720)
+        await tick(60)
+        click(/录音中 · 读完点击停止/, '第 2 次手动停止跟读')
+        await tick(60)
         const ra2 = readAloudText()
         assert(ra2.includes('已经读了两次')
           && buttons().some((b) => /暂时跳过/.test(b.textContent || ''))
@@ -7027,6 +7082,36 @@ window.__mountLab = (el, entry) => {
       && /setTimeout\(\(\) => \{[\s\S]{0,160}\.stop\(\)/.test(pronServiceSrc),
     'S2.5 底层统一：英语真实模式复用俄语的 MediaRecorder + 服务端 ASR，10 秒上限在服务层自动 stop')
 
+    /* ---------- S2.5 录音对齐俄语：10s 上限 / 无短定时器 / 手动停 / 静音只提示 / 复用同一采集层 ---------- */
+    const s25SpeechSrc = fs.readFileSync(path.join(root, 'src/lib/speech.ts'), 'utf8')
+    const s25ProSrc = fs.readFileSync(path.join(root, 'src/services/pronunciation.ts'), 'utf8')
+    const s25RaSrc = fs.readFileSync(path.join(root, 'src/components/WordReadAloud.tsx'), 'utf8')
+    assert(s25SpeechSrc.includes('maxDurationMs?: number')
+      && /deadlineTimer = setTimeout\(\(\) => \{ handle\.stop\(\) \}, opts\.maxDurationMs\)/.test(s25SpeechSrc)
+      && s25SpeechSrc.includes('if (deadlineTimer !== undefined) { clearTimeout(deadlineTimer); deadlineTimer = undefined }'),
+    'S2.5 录音对齐①：统一采集层 startRecording 支持可选 maxDurationMs，满时长自动 stop 且 stop/cancel 清理定时器')
+    assert(s25RaSrc.includes('maxMs: 10000')
+      && s25ProSrc.includes('maxDurationMs: maxMs')
+      && s25ProSrc.includes('const maxMs = opts.maxMs ?? READ_ALOUD_POLICY.maxRecordingMs')
+      && P.maxRecordingMs === 10000,
+    'S2.5 录音对齐②：英语 S2.5 显式传 10 秒，服务层默认 10 秒并下传采集层，满 10 秒才自动结束')
+    assert(!/setTimeout\([^)]*(1500|2500|3000)/.test(s25RaSrc)
+      && !/setTimeout\([^)]*(1500|2500|3000)/.test(s25ProSrc)
+      && s25ProSrc.includes('manualStop'),
+    'S2.5 录音对齐③：英语录音链路无 1.5s/2.5s/3s 短自动截止，演示模式同样改手动停')
+    assert(s25RaSrc.includes('useState(() => !recordingSupported())')
+      && s25RaSrc.includes("import { speak, hasVoiceForLang, recordingSupported } from '../lib/speech'")
+      && !s25RaSrc.includes("useState(settings.apiMode === 'mock')"),
+    'S2.5 录音对齐④：真实浏览器默认走真录音（与 apiMode 无关），无 MediaRecorder 环境才降级演示')
+    assert(s25ProSrc.includes("const quiet = Boolean(meter && meter.peak < READ_ALOUD_POLICY.silenceRms)")
+      && s25ProSrc.includes("...(quiet ? { notice: '声音有点小，若没读全可以再读一次。' } : {})")
+      && s25RaSrc.includes('setNotice(outcome.notice'),
+    'S2.5 录音对齐⑤：静音只带提示不自动停、不阻断出分')
+    assert(s25RaSrc.includes('录音中 ${mmss(secondsLeft)} / ${mmss(')
+      && s25RaSrc.includes("padStart(2, '0')")
+      && s25RaSrc.includes('data-testid="readaloud-stop"'),
+    'S2.5 录音对齐⑥：录音中显示 0:0X / 0:10 正计时，并有独立的手动停止热区')
+
     /* ---------- Desktop Pet：悬浮布局 + 四态状态机 + 纯 CSS 动画 ---------- */
     assert(ffTypesSrc.includes("export type DesktopPetState = 'idle' | 'thinking' | 'speaking' | 'happy'")
       && ffPetHookSrc.includes("if (input.thinking) return 'thinking'")
@@ -9421,6 +9506,99 @@ export { invokeTranscribe, pickTranscript } from './netlify/functions/transcribe
     wlFlow.uninstallOfflineWordSource()
     wlFlow.setOfflinePackBackend(null)
   }
+
+  /* ============ 统一当前词库：带来源引用 / 三来源展示 / 禁止等级强映射 / 取词来源正确 ============ */
+  const curDeck = await loadModule('src/lib/currentDeck.ts', 'current-deck')
+  const curSrc = fs.readFileSync(path.join(root, 'src/lib/currentDeck.ts'), 'utf8')
+  const wlHomeSrc2 = fs.readFileSync(path.join(root, 'src/pages/WordLabHome.tsx'), 'utf8')
+  const wordPackLibSrc2 = fs.readFileSync(path.join(root, 'src/components/WordPackLibrary.tsx'), 'utf8')
+  const deckPickerSrc2 = fs.readFileSync(path.join(root, 'src/pages/DeckPicker.tsx'), 'utf8')
+  const customLibSrc2 = fs.readFileSync(path.join(root, 'src/components/CustomWordbookLibrary.tsx'), 'utf8')
+  const wordSourceSrc2 = fs.readFileSync(path.join(root, 'src/services/wordSourceProvider.ts'), 'utf8')
+  const schedSrc3 = fs.readFileSync(path.join(root, 'src/lib/wordScheduler.ts'), 'utf8')
+
+  // 静态：统一入口 + 三 Tab 高亮 + 包精确标记 + 首页不再按等级映射展示
+  assert(typeof curDeck.resolveCurrentDeck === 'function'
+    && typeof curDeck.isCurrentDeck === 'function'
+    && typeof curDeck.setCurrentDeck === 'function'
+    && typeof curDeck.countPackProgress === 'function',
+  '统一当前词库：currentDeck 提供 resolve/isCurrent/setCurrent/countPackProgress 唯一入口')
+  assert(wlHomeSrc.includes('resolveCurrentDeck(data.deckSelection)')
+    && wlHomeSrc.includes("currentRef.source === 'offline'")
+    && wlHomeSrc.includes("currentRef.source === 'custom'")
+    && !wlHomeSrc.includes('activeDeck ? DECK_META[activeDeck]'),
+  '首页只读统一解析入口，三来源分别展示；禁止用 activeDeckId 查 DECK_META 强映射')
+  assert(wordPackLibSrc.includes('data-testid={`wordpack-select-${p.id}`}')
+    && wordPackLibSrc.includes("isCurrentDeck(app.data.deckSelection, 'offline', p.id)")
+    && deckPickerSrc.includes("isCurrentDeck(data.deckSelection, 'builtin', id)")
+    && customWordLibSrc.includes("isCurrentDeck(app.data.deckSelection, 'custom', book.id)"),
+  '三 Tab 当前高亮统一按 source+id 判断（内置/在线包/自定义互斥，不串库）')
+  assert(wlFlowSrc2.includes('setCurrentDeck(prev.deckSelection, builtinRef(deckId), deckId)')
+    && wlFlowSrc2.includes("source: 'offline'")
+    && wlFlowSrc2.includes('bookId: pack.id')
+    && wlFlowSrc2.includes("source: 'custom'"),
+  '三条起场写入统一引用：内置 builtinRef / 在线包真实 pack.id / 自定义真实 bookId，不再只写等级映射')
+  assert(wordSourceProviderSrc.includes('packid:${e.packId}')
+    && schedSrc3.includes('packid:'),
+  '在线包词条追加 packid 尾标记，initProgress 写可选 source=pack:<id> 供精确统计')
+
+  // 运行时：三来源引用解析 + 旧数据零破坏回退 + 刷新保持（序列化后仍同一引用）
+  const refBuiltin = curDeck.builtinRef('cet4')
+  const selPack = curDeck.setCurrentDeck({ activeDeckId: 'cet4' }, {
+    source: 'offline', bookId: 'en-b2', lang: 'en', name: 'B2 扩展包', level: 'B2', wordCount: 1200,
+  }, 'cet4')
+  const refPack = curDeck.resolveCurrentDeck(selPack)
+  const reloaded = curDeck.resolveCurrentDeck(JSON.parse(JSON.stringify(selPack)))
+  assert(refBuiltin.source === 'builtin' && refBuiltin.bookId === 'cet4'
+    && refBuiltin.name === '四级核心' && refBuiltin.lang === 'en',
+  '内置引用：bookId=DeckId，name 来自 DECK_META（不靠等级猜）')
+  assert(refPack.source === 'offline' && refPack.bookId === 'en-b2' && refPack.name === 'B2 扩展包'
+    && refPack.level === 'B2' && refPack.wordCount === 1200 && selPack.activeDeckId === 'cet4',
+  '在线包引用：bookId=真实 packId、name=真实包名；activeDeckId 只做取词归档，不冒充展示值')
+  assert(reloaded && reloaded.source === 'offline' && reloaded.bookId === 'en-b2' && reloaded.name === 'B2 扩展包',
+  '刷新保持：统一引用序列化到 lingua_deck_selection 后重解析不变（选包退出重进不回退内置）')
+  assert(curDeck.resolveCurrentDeck({ activeDeckId: 'cet4' })?.source === 'builtin'
+    && curDeck.resolveCurrentDeck({ customBookId: 'cbOld' })?.source === 'custom'
+    && curDeck.resolveCurrentDeck({ activeDeckId: null }) === null,
+  '旧数据兼容：只有 activeDeckId/customBookId 仍按旧逻辑回退，空选择返回 null')
+  assert(curDeck.isCurrentDeck(selPack, 'offline', 'en-b2')
+    && !curDeck.isCurrentDeck(selPack, 'builtin', 'cet4')
+    && !curDeck.isCurrentDeck(selPack, 'custom', 'en-b2'),
+  '高亮互斥：选了在线包时内置 Tab 与自定义 Tab 都不亮，三 Tab 不串库')
+  const selCustom = curDeck.setCurrentDeck(selPack, {
+    source: 'custom', bookId: 'cbX', lang: 'ru', name: '我的俄语库', level: '', wordCount: 30,
+  })
+  assert(selCustom.customBookId === 'cbX' && selPack.customBookId === undefined
+    && curDeck.resolveCurrentDeck(selCustom)?.name === '我的俄语库',
+  '自定义设为当前：写真实库名/语言/词数，原子清掉在线包专属字段')
+
+  // 运行时：按 packId 精确统计进度（不与 custom 或等级映射串数据）
+  const progressPack = { words: {
+    a: { word: 'a', source: 'pack:en-b2' },
+    b: { word: 'b', source: 'pack:en-b2' },
+    c: { word: 'c', source: 'custom:cbX' },
+    d: { word: 'd', source: 'pack:en-c1' },
+  } }
+  assert(curDeck.countPackProgress(progressPack, 'en-b2') === 2
+    && curDeck.countPackProgress(progressPack, 'en-c1') === 1,
+  '取词来源正确：包进度按 packId 精确统计，不混自定义库与其他等级包')
+
+  // 禁止按等级强映射：包词条 source 落库后带真实 packId，精确统计命中而非同 CEFR 内置库
+  const mapEntry = wordSource.lexiconToWordEntry({
+    id: 'x', lemma: 'brave', lemmaNormalized: 'brave', lang: 'en', pos: 'adj', ipaOrStress: '',
+    senses: [{ def: '勇敢', examples: [] }], level: 'B2', freq: 1, tags: [], source: '', license: '', packId: 'en-b2-x',
+  }, 'cet4')
+  assert(mapEntry.tags[0] === 'cet4' && mapEntry.tags[1] === 'pack:en:B2'
+    && mapEntry.tags.includes('packid:en-b2-x'),
+  '词条 tags[0]/[1] 冻结不变，packid 仅追加末尾（不破坏既有映射断言）')
+  const mapProg = wlSched.initProgress(mapEntry, 'wordlab', 1000)
+  assert(mapProg.source === 'pack:en-b2-x'
+    && curDeck.countPackProgress({ words: { brave: mapProg } }, 'en-b2-x') === 1,
+  'initProgress 写 source=pack:<packId>，按包精确统计命中（区别于四级核心等内置库）')
+  assert(curDeck.resolveCurrentDeck({ activeDeckId: 'cet4' }).name === '四级核心'
+    && refPack.name === 'B2 扩展包',
+  '禁止按等级强映射：B2 包展示「B2 扩展包」，不再显示同 CEFR 的「四级核心」')
+  curDeck.resetCurrentDeckWarnings()
 
   /* ============ 全局返回：应用内返回按钮 + 系统返回键拦截（纯 state 机，无 URL 路由） ============ */
   const navSrc = fs.readFileSync(path.join(root, 'src/lib/navigationHistory.ts'), 'utf8')

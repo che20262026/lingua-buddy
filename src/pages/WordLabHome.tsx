@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../store/useAppStore'
 import { dueWords, wordLabStats } from '../lib/wordScheduler'
-import { remainingQuota, startWordSession, startCustomBookSession, SESSION_SIZE } from '../lib/wordLabFlow'
-import { DECK_IDS, DECK_META, firstShard } from '../data/wordDecks'
+import {
+  remainingQuota, startWordSession, startPackSession, startCustomBookSession, SESSION_SIZE,
+} from '../lib/wordLabFlow'
+import { DECK_IDS, DECK_META } from '../data/wordDecks'
 import { installOfflineWordSource } from '../services/wordSourceProvider'
+import {
+  resolveCurrentDeck, fallbackDeckSelection, countPackProgress,
+} from '../lib/currentDeck'
+import { countCustomProgress } from '../lib/customWordRefs'
+import { listDownloaded } from '../services/offlinePackService'
+import { getCustomBook } from '../lib/customWordDb'
 import { Card, Chip, EmptyState, Icon, ProgressRing, SectionTitle } from '../components/ui'
 import type { DeckId } from '../wordLabTypes'
 import { useOverlayRegistration } from '../hooks/useOverlayRegistration'
@@ -51,17 +59,66 @@ export function WordLabHome() {
   const due = dueWords(data.wordProgress)
   const remaining = remainingQuota(data.wordDailyQuota)
   const quotaFull = remaining <= 0
-  const activeDeck = data.deckSelection.activeDeckId
-  const meta = activeDeck ? DECK_META[activeDeck] : null
-  const deckLearned = activeDeck
-    ? Object.values(data.wordProgress.words).filter((p) => p.deckId === activeDeck).length
-    : 0
+  /** [统一当前词库] 唯一解析入口：带来源引用；旧数据由 resolveCurrentDeck 幂等回退 */
+  const currentRef = resolveCurrentDeck(data.deckSelection)
+  const source = currentRef?.source ?? null
+  const deckLearned = !currentRef ? 0
+    : currentRef.source === 'custom'
+      ? countCustomProgress(data.wordProgress, currentRef.bookId)
+      : currentRef.source === 'offline'
+        ? countPackProgress(data.wordProgress, currentRef.bookId)
+        : Object.values(data.wordProgress.words).filter((p) => p.deckId === currentRef.bookId).length
+  const totalWords = currentRef?.wordCount ?? 50
+  /** 三来源差异化展示：内置保留原 emblem/subtitle/CEFR；包显示真实包名+语言/CEFR；自定义显示库名+语言 */
+  const sourceLabel = !currentRef
+    ? { short: '', detail: '' }
+    : currentRef.source === 'builtin'
+      ? { short: currentRef.emblem || '📖', detail: `${currentRef.subtitle || '内置词库'} · CEFR ${currentRef.level || '—'}` }
+      : currentRef.source === 'offline'
+        ? { short: '📦', detail: `在线扩展包 · ${currentRef.lang === 'ru' ? '俄语' : '英语'} · CEFR ${currentRef.level || '—'}` }
+        : { short: '📚', detail: `自定义词库 · ${currentRef.lang === 'ru' ? '俄语' : '英语'} · ${totalWords} 词` }
 
-  /** [自定义词库·阶段 4] 设为当前自定义库时，首页「学新词」优先从该库起场；否则走原内置/包链路 */
+  /** [统一当前词库] 引用失效（包已删 / 自定义库已删）：一次性日志 + 安全回退内置，不按等级强映射 */
+  useEffect(() => {
+    const ref = currentRef
+    if (!ref || ref.source === 'builtin') return
+    let alive = true
+    const check = async () => {
+      let valid = false
+      try {
+        if (ref.source === 'offline') {
+          const packs = await listDownloaded()
+          valid = packs.some((p) => p.id === ref.bookId && p.status === 'ready')
+        } else {
+          valid = !!(await getCustomBook(ref.bookId))
+        }
+      } catch { valid = false }
+      if (!alive || valid) return
+      // 引用失效：回退内置（一次 warn），不崩溃
+      const { next } = fallbackDeckSelection(app.data.deckSelection,
+        `当前词库引用失效（${ref.source}:${ref.bookId}），已回退内置词库`)
+      app.update((prev) => ({ ...prev, deckSelection: next }))
+    }
+    void check().catch(() => {})
+    return () => { alive = false }
+  }, [currentRef?.source, currentRef?.bookId])
+
+  /** [统一当前词库] 首页「学新词」按当前引用来源三路取词；保留旧自定义链路字面量 */
   const begin = async (deckId: DeckId) => {
-    const customBookId = data.deckSelection.customBookId
-    if (customBookId) {
+    const ref = currentRef
+    if (ref?.source === 'custom') {
+      const customBookId = data.deckSelection.customBookId ?? ref.bookId
       await startCustomBookSession(app, { id: customBookId })
+      return
+    }
+    if (ref?.source === 'offline') {
+      await startPackSession(app, {
+        id: ref.bookId,
+        lang: ref.lang,
+        level: ref.level,
+        title: ref.name,
+        count: ref.wordCount,
+      })
       return
     }
     await startWordSession(app, deckId)
@@ -139,15 +196,15 @@ export function WordLabHome() {
           <section className="flex min-w-0 flex-col rounded-3xl bg-white p-3 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <p className="truncate text-sm font-black text-ink">我的当前词库</p>
-              {meta && <Chip tone="brand">{meta.emblem} {meta.name}</Chip>}
+              {currentRef && <Chip tone="brand">{sourceLabel.short} {currentRef.name}</Chip>}
             </div>
 
-            {meta ? (
+            {currentRef ? (
               <div className="mt-2 flex flex-1 flex-col">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate font-display text-base font-black text-ink">{meta.emblem} {meta.name}</p>
-                    <p className="mt-0.5 truncate text-[10px] text-muted">{meta.subtitle} · CEFR {meta.cefr}</p>
+                    <p className="truncate font-display text-base font-black text-ink">{sourceLabel.short} {currentRef.name}</p>
+                    <p className="mt-0.5 truncate text-[10px] text-muted">{sourceLabel.detail}</p>
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="font-display text-2xl font-black text-brand-600">{deckLearned}</p>
@@ -158,9 +215,13 @@ export function WordLabHome() {
                   <div className="h-full rounded-full bg-gradient-to-r from-brand-400 to-brand-600 transition-all duration-500"
                     style={{ width: `${Math.round(deckPct * 100)}%` }} />
                 </div>
-                <p className="mt-1.5 text-[9px] text-muted">换了词库，已学词的进度都会保留。</p>
+                <p className="mt-1.5 text-[9px] text-muted">
+                  {source === 'offline' || source === 'custom'
+                    ? `已学 ${deckLearned} / ${totalWords} 词 · 进度本地保留`
+                    : '换了词库，已学词的进度都会保留。'}
+                </p>
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-3">
-                  <button type="button" onClick={() => begin(meta.id)} disabled={quotaFull}
+                  <button type="button" onClick={() => begin(currentRef.bookId as DeckId)} disabled={quotaFull}
                     className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-500 px-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-40">
                     <Icon name="cards" size={14} />
                     {quotaFull ? '今日新词已满' : `学 ${Math.min(SESSION_SIZE, remaining)} 个新词`}
@@ -263,7 +324,7 @@ export function WordLabHome() {
               <span className="text-2xl">🇬🇧</span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-bold text-ink">英语 English {currentLang === 'en' && <span className="text-brand-600">· 已选中</span>}</span>
-                <span className="mt-0.5 block text-[11px] text-muted">7 个分级词库 · 当前教材：{meta?.name ?? '未选'} · CEFR {meta?.cefr ?? '—'}</span>
+                <span className="mt-0.5 block text-[11px] text-muted">7 个分级词库 · 当前教材：{currentRef?.name ?? '未选'} · CEFR {currentRef?.level || '—'}</span>
               </span>
             </button>
             {/* 俄语：可点击切换 */}
